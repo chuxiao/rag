@@ -4,6 +4,7 @@ repo-root conftest.py)."""
 import pytest
 
 _pg_ensured = False
+_milvus_client = None
 
 
 @pytest.fixture(scope="session")
@@ -45,3 +46,36 @@ def pg_ready(request: pytest.FixtureRequest, pg_pool):
         if request.config.getoption("--skip-infra"):
             pytest.skip(message)
         pytest.fail(message, pytrace=False)
+
+
+@pytest.fixture
+def milvus_ready(request: pytest.FixtureRequest):
+    """Dial milvus once per session and hand back a live MilvusClient.
+
+    Same discipline as pg_ready: unreachable Milvus FAILs by default and
+    downgrades to SKIP under --skip-infra. The client carries a default op
+    timeout so a half-up server cannot hang the suite.
+    """
+    global _milvus_client
+    if _milvus_client is not None:
+        return _milvus_client
+
+    from pymilvus import MilvusClient
+
+    from services.common.settings import settings
+
+    def _dial():
+        # MilvusClient.__init__ connects eagerly; get_server_version proves
+        # the RPC path really works before we trust the client.
+        client = MilvusClient(uri=settings.MILVUS_URI, timeout=5)
+        version = client.get_server_version()
+        return client if version else None
+
+    try:
+        _milvus_client = _dial()
+    except Exception as exc:  # transport error == component down
+        message = f"milvus unreachable: {type(exc).__name__}: {exc}"
+        if request.config.getoption("--skip-infra"):
+            pytest.skip(message)
+        pytest.fail(message, pytrace=False)
+    return _milvus_client
