@@ -147,12 +147,22 @@ def test_future_effective_version_excluded_until_effective(pg_pool):
     )[0]
 
     active_now = pg.active_chunks_by_doc(doc_id, now)
-    assert [c["id"] for c in active_now] == v1_ids
+    assert [c["id"] for c in active_now] == v1_ids  # v1 is current until v2 lands
     active_now_ids = {c["id"] for c in active_now}
     assert v2_ids[0] not in active_now_ids  # scheduled, not yet effective
     assert expired_id not in active_now_ids  # window closed
 
-    # state at a future date T: the scheduled version becomes readable
+    # state at a future date T: exactly the scheduled version is readable —
+    # the switch closed v1, so v1 must NOT stack on top of v2
     active_at_future = pg.active_chunks_by_doc(doc_id, future + 1)
-    assert v2_ids[0] in {c["id"] for c in active_at_future}
+    assert [c["id"] for c in active_at_future] == v2_ids
     assert expired_id not in {c["id"] for c in active_at_future}
+
+    # the switch closed the superseded version row in the same transaction
+    with pg_pool.connection() as conn:
+        windows = conn.execute(
+            "SELECT version, effective_at, expired_at FROM document_versions "
+            "WHERE doc_id = %s ORDER BY version",
+            (doc_id,),
+        ).fetchall()
+    assert windows == [(1, now, future), (2, future, None)]

@@ -105,9 +105,32 @@ def insert_document_version(
     approved_by: str | None = None,
     evidence_refs: Sequence[str] | None = None,
 ) -> int:
-    """Open the next version (max(version) + 1) of a document; returns the new
-    document_versions row id."""
+    """Version switch in one transaction: close the currently open version row
+    and its still-open chunks (expired_at = <effective_at>), then open the
+    next version (max(version) + 1). Returns the new document_versions row id.
+
+    Keeps "state at T" single-valued — at any T exactly one version per seq is
+    inside its [effective_at, expired_at) window — so downstream consumers
+    (Milvus rebuild, reconcile) need no compensation logic.
+    """
     with get_pool().connection() as conn:
+        # Close first: the subquery must still see the old version as open
+        # (the new version row does not exist yet). The expired_at guard
+        # never extends a window that already closed earlier — that would
+        # resurrect already-expired content between the two timestamps.
+        conn.execute(
+            "UPDATE chunks SET expired_at = %s "
+            "WHERE doc_id = %s AND version_id IN "
+            "  (SELECT id FROM document_versions "
+            "   WHERE doc_id = %s AND expired_at IS NULL) "
+            "  AND (expired_at IS NULL OR expired_at > %s)",
+            (effective_at, doc_id, doc_id, effective_at),
+        )
+        conn.execute(
+            "UPDATE document_versions SET expired_at = %s "
+            "WHERE doc_id = %s AND expired_at IS NULL",
+            (effective_at, doc_id),
+        )
         return conn.execute(
             "INSERT INTO document_versions "
             "  (doc_id, version, effective_at, approved_by, evidence_refs) "
