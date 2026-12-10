@@ -39,6 +39,7 @@ NOT get_collection_stats (row_count lags on growing segments — Task 6 fact).
 Discipline: unreachable infra FAILs by default, SKIPs under --skip-infra.
 """
 
+import os
 import time
 import uuid
 from pathlib import Path
@@ -49,7 +50,8 @@ import pytest
 from services.common.settings import milvus_targets
 
 COLLECTION = "chunks_v1"
-MODEL_SVC_HOST = "http://127.0.0.1:8001"
+EMBED_SVC_HOST = os.environ.get("EMBED_SVC_TEST_BASE", "http://127.0.0.1:8001")
+RERANK_SVC_HOST = os.environ.get("RERANK_SVC_TEST_BASE", "http://127.0.0.1:8003")
 OLLAMA_HOST = "http://127.0.0.1:11434"
 
 
@@ -63,11 +65,12 @@ def host_endpoints():
     """Point settings at the host-published endpoints for the whole module."""
     from services.common.settings import settings
 
-    saved = (settings.MODEL_SVC_BASE, settings.OLLAMA_BASE)
-    settings.MODEL_SVC_BASE = MODEL_SVC_HOST
+    saved = (settings.EMBED_SVC_BASE, settings.RERANK_SVC_BASE, settings.OLLAMA_BASE)
+    settings.EMBED_SVC_BASE = EMBED_SVC_HOST
+    settings.RERANK_SVC_BASE = RERANK_SVC_HOST
     settings.OLLAMA_BASE = OLLAMA_HOST
     yield
-    settings.MODEL_SVC_BASE, settings.OLLAMA_BASE = saved
+    settings.EMBED_SVC_BASE, settings.RERANK_SVC_BASE, settings.OLLAMA_BASE = saved
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -96,30 +99,37 @@ def stack_ready(request):
 
 
 @pytest.fixture(scope="module", autouse=True)
-def model_svc_ready(request):
+def model_services_ready(request, host_endpoints):
     """(a) ingests and retrieves for real; (b)-(d) share the module survivor
     doc, which is writer-ingested too."""
     import httpx
 
     from services.common.settings import settings
 
-    deadline = time.monotonic() + 120.0
-    last = "never dialed"
-    while time.monotonic() < deadline:
-        try:
-            with httpx.Client(trust_env=False, timeout=5.0) as client:
-                r = client.get(f"{settings.MODEL_SVC_BASE}/healthz")
-            body = r.json()
-            last = f"healthz {r.status_code}: {body}"
-            if r.status_code == 200 and body.get("ready"):
-                return
-        except Exception as exc:
-            last = f"{type(exc).__name__}: {exc}"
-        time.sleep(2.0)
-    message = f"model-svc not ready at {settings.MODEL_SVC_BASE}: {last}"
-    if request.config.getoption("--skip-infra"):
-        pytest.skip(message)
-    pytest.fail(message)
+    for name, base in (
+        ("embed-svc", settings.EMBED_SVC_BASE),
+        ("rerank-svc", settings.RERANK_SVC_BASE),
+    ):
+        deadline = time.monotonic() + 120.0
+        last = "never dialed"
+        ready = False
+        while time.monotonic() < deadline:
+            try:
+                with httpx.Client(trust_env=False, timeout=5.0) as client:
+                    r = client.get(f"{base}/healthz")
+                body = r.json()
+                last = f"healthz {r.status_code}: {body}"
+                if r.status_code == 200 and body.get("ready"):
+                    ready = True
+                    break
+            except Exception as exc:
+                last = f"{type(exc).__name__}: {exc}"
+            time.sleep(2.0)
+        if not ready:
+            message = f"{name} not ready at {base}: {last}"
+            if request.config.getoption("--skip-infra"):
+                pytest.skip(message)
+            pytest.fail(message)
 
 
 # --------------------------------------------------------------------------- #

@@ -158,18 +158,18 @@ def _store_evidence(
 
 
 # --------------------------------------------------------------------------- #
-# Embedding (model-svc /embed, batch 32)
+# Embedding (embed-svc /embed, batch 32)
 # --------------------------------------------------------------------------- #
 
 
 def embed_texts(texts: Sequence[str], *, batch_size: int = EMBED_BATCH) -> list[list[float]]:
-    """Batch texts through model-svc /embed (512-dim, L2-normalized)."""
+    """Batch texts through embed-svc /embed (512-dim, L2-normalized)."""
     vectors: list[list[float]] = []
     for start in range(0, len(texts), batch_size):
         batch = list(texts[start : start + batch_size])
         with httpx.Client(trust_env=False, timeout=EMBED_TIMEOUT_S) as client:
             # trust_env=False: system proxy settings hijack localhost calls.
-            response = client.post(f"{settings.MODEL_SVC_BASE}/embed", json={"texts": batch})
+            response = client.post(f"{settings.EMBED_SVC_BASE}/embed", json={"texts": batch})
         response.raise_for_status()
         data = response.json()["vectors"]
         if len(data) != len(batch):

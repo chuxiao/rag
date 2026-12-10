@@ -24,6 +24,7 @@ behaviorally rather than vacuously.
 Discipline: unreachable infra FAILs by default, SKIPs under --skip-infra.
 """
 
+import os
 import time
 import uuid
 from types import SimpleNamespace
@@ -32,7 +33,8 @@ import pytest
 
 from services.common.settings import settings
 
-MODEL_SVC_HOST = "http://127.0.0.1:8001"
+EMBED_SVC_HOST = os.environ.get("EMBED_SVC_TEST_BASE", "http://127.0.0.1:8001")
+RERANK_SVC_HOST = os.environ.get("RERANK_SVC_TEST_BASE", "http://127.0.0.1:8003")
 OLLAMA_HOST = "http://127.0.0.1:11434"
 COLLECTION = "chunks_v1"
 
@@ -43,11 +45,12 @@ Q_BLUE = "蓝鲸计划 B 组的预算评审会议是什么时候？"
 @pytest.fixture(scope="module", autouse=True)
 def host_endpoints():
     """Point settings at the host-published endpoints for the whole module."""
-    saved = (settings.MODEL_SVC_BASE, settings.OLLAMA_BASE)
-    settings.MODEL_SVC_BASE = MODEL_SVC_HOST
+    saved = (settings.EMBED_SVC_BASE, settings.RERANK_SVC_BASE, settings.OLLAMA_BASE)
+    settings.EMBED_SVC_BASE = EMBED_SVC_HOST
+    settings.RERANK_SVC_BASE = RERANK_SVC_HOST
     settings.OLLAMA_BASE = OLLAMA_HOST
     yield
-    settings.MODEL_SVC_BASE, settings.OLLAMA_BASE = saved
+    settings.EMBED_SVC_BASE, settings.RERANK_SVC_BASE, settings.OLLAMA_BASE = saved
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -66,7 +69,7 @@ def milvus_collection_ready(request):
         pytest.fail(message, pytrace=False)
 
 
-def _wait_model_svc(seconds: float = 120.0) -> None:
+def _wait_service(name: str, base: str, seconds: float = 120.0) -> None:
     import httpx
 
     deadline = time.monotonic() + seconds
@@ -74,7 +77,7 @@ def _wait_model_svc(seconds: float = 120.0) -> None:
     while time.monotonic() < deadline:
         try:
             with httpx.Client(trust_env=False, timeout=5.0) as client:
-                r = client.get(f"{settings.MODEL_SVC_BASE}/healthz")
+                r = client.get(f"{base}/healthz")
             body = r.json()
             last = f"healthz {r.status_code}: {body}"
             if r.status_code == 200 and body.get("ready"):
@@ -82,16 +85,21 @@ def _wait_model_svc(seconds: float = 120.0) -> None:
         except Exception as exc:
             last = f"{type(exc).__name__}: {exc}"
         time.sleep(2.0)
-    pytest.fail(f"model-svc not ready at {settings.MODEL_SVC_BASE}: {last}")
+    pytest.fail(f"{name} not ready at {base}: {last}")
+
+
+def _wait_model_services(seconds: float = 120.0) -> None:
+    _wait_service("embed-svc", settings.EMBED_SVC_BASE, seconds)
+    _wait_service("rerank-svc", settings.RERANK_SVC_BASE, seconds)
 
 
 @pytest.fixture(scope="module", autouse=True)
-def model_svc_ready(request):
+def model_services_ready(request, host_endpoints):
     try:
-        _wait_model_svc()
+        _wait_model_services()
     except pytest.fail.Exception:
         if request.config.getoption("--skip-infra"):
-            pytest.skip("model-svc not ready")
+            pytest.skip("embed-svc / rerank-svc not ready")
         raise
 
 

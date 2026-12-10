@@ -1,6 +1,6 @@
 """Ingest pipeline tests (Task 6): parse -> chunk -> prefix -> embed -> dual write.
 
-These tests dial the REAL stack (postgres / milvus / minio / model-svc / ollama
+These tests dial the REAL stack (postgres / milvus / minio / embed-svc / ollama
 on the host) — no mocks. The single sanctioned "mock" is test (d): OLLAMA_BASE
 is pointed at a dead port, which is a REAL degradation exercise (R2: the
 prefix call fails, ingest continues), not a stubbed pipeline.
@@ -9,7 +9,7 @@ Discipline (tests/conftest.py): unreachable infra FAILs by default, SKIPs
 under --skip-infra.
 
 Host dial note: services.common.settings defaults target the compose network
-(MODEL_SVC_BASE=http://model-svc:8001, OLLAMA_BASE=http://host.docker.internal:11434).
+(EMBED_SVC_BASE=http://embed-svc:8001, OLLAMA_BASE=http://host.docker.internal:11434).
 Tests run on the HOST, where neither name resolves, so the autouse module
 fixture overrides both with the published host ports (overridable via env).
 
@@ -32,7 +32,7 @@ from services.common.settings import settings
 
 REPO = Path(__file__).resolve().parents[1]
 SAMPLES = REPO / "data" / "samples"
-MODEL_SVC_HOST = os.environ.get("MODEL_SVC_TEST_BASE", "http://127.0.0.1:8001")
+EMBED_SVC_HOST = os.environ.get("EMBED_SVC_TEST_BASE", "http://127.0.0.1:8001")
 OLLAMA_HOST = os.environ.get("OLLAMA_TEST_BASE", "http://127.0.0.1:11434")
 COLLECTION = "chunks_v1"
 
@@ -40,11 +40,11 @@ COLLECTION = "chunks_v1"
 @pytest.fixture(scope="module", autouse=True)
 def host_endpoints():
     """Point settings at the host-published endpoints for the whole module."""
-    saved = (settings.MODEL_SVC_BASE, settings.OLLAMA_BASE)
-    settings.MODEL_SVC_BASE = MODEL_SVC_HOST
+    saved = (settings.EMBED_SVC_BASE, settings.OLLAMA_BASE)
+    settings.EMBED_SVC_BASE = EMBED_SVC_HOST
     settings.OLLAMA_BASE = OLLAMA_HOST
     yield
-    settings.MODEL_SVC_BASE, settings.OLLAMA_BASE = saved
+    settings.EMBED_SVC_BASE, settings.OLLAMA_BASE = saved
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -74,7 +74,7 @@ def milvus_collection_ready(request):
         pytest.fail(message, pytrace=False)
 
 
-def _wait_model_svc(seconds: float = 120.0) -> None:
+def _wait_embed_svc(seconds: float = 120.0) -> None:
     import httpx
 
     deadline = time.monotonic() + seconds
@@ -82,7 +82,7 @@ def _wait_model_svc(seconds: float = 120.0) -> None:
     while time.monotonic() < deadline:
         try:
             with httpx.Client(trust_env=False, timeout=5.0) as client:
-                r = client.get(f"{settings.MODEL_SVC_BASE}/healthz")
+                r = client.get(f"{settings.EMBED_SVC_BASE}/healthz")
             body = r.json()
             last = f"healthz {r.status_code}: {body}"
             if r.status_code == 200 and body.get("ready"):
@@ -90,16 +90,19 @@ def _wait_model_svc(seconds: float = 120.0) -> None:
         except Exception as exc:
             last = f"{type(exc).__name__}: {exc}"
         time.sleep(2.0)
-    pytest.fail(f"model-svc not ready at {settings.MODEL_SVC_BASE}: {last}")
+    pytest.fail(f"embed-svc not ready at {settings.EMBED_SVC_BASE}: {last}")
 
 
 @pytest.fixture(scope="module", autouse=True)
-def model_svc_ready(request):
+def embed_svc_ready(request, host_endpoints):
+    # Explicit dependency: pytest orders autouse fixtures by name, and
+    # "embed_svc_ready" sorts before "host_endpoints" — without this the wait
+    # would dial the in-compose default instead of the host-published port.
     try:
-        _wait_model_svc()
+        _wait_embed_svc()
     except pytest.fail.Exception:
         if request.config.getoption("--skip-infra"):
-            pytest.skip("model-svc not ready")
+            pytest.skip("embed-svc not ready")
         raise
 
 

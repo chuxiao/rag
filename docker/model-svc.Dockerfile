@@ -1,4 +1,4 @@
-# model-svc: Qwen3-Embedding-0.6B (MRL-512) + bge-reranker-v2-m3, CPU only.
+# 共享模型运行时镜像；两个入口：embed_app / rerank_app。
 #
 # Mac containers have no GPU, so torch is installed from the CPU wheel index
 # (--index-url https://download.pytorch.org/whl/cpu) and the ~2GB CUDA payload
@@ -18,7 +18,8 @@ WORKDIR /app
 RUN pip install --no-cache-dir torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir "transformers>=4.56,<5" "fastapi>=0.115,<1" "uvicorn>=0.30,<1"
 
-COPY docker/model-svc/app.py docker/model-svc/embed.py docker/model-svc/rerank.py ./
+COPY docker/model-svc/embed.py docker/model-svc/rerank.py \
+     docker/model-svc/embed_app.py docker/model-svc/rerank_app.py ./
 
 EXPOSE 8001
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["uvicorn", "embed_app:app", "--host", "0.0.0.0", "--port", "8001"]

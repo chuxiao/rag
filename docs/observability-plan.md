@@ -8,7 +8,7 @@
 ## 1. 总体形态
 
 ```
- services (ingest / rag-api / model-svc / admin)
+ services (ingest / rag-api / embed-svc / rerank-svc / admin)
    ├─ structlog JSON 日志（stdout，含 trace_id 关联）──→ docker logs（dev）/ Loki（生产）
    ├─ prometheus-client /metrics 端点 ──────────────→ Prometheus ──→ Grafana 看板 + Alertmanager
    └─ OpenTelemetry SDK（OTLP 导出）─────────────────→ Arize Phoenix（自托管单容器）
@@ -28,7 +28,7 @@
 /query 请求 (http span, 自动)
 └─ rag.query                          ← app.py 查询处理根 span
    ├─ rag.retrieval                   ← retrieval.retrieve()
-   │  ├─ rag.embed_query              ← _embed_query（model-svc 调用）
+   │  ├─ rag.embed_query              ← _embed_query（embed-svc 调用）
    │  ├─ rag.hybrid_search            ← _hybrid_search（含两路子请求）
    │  └─ rag.rerank                   ← _rerank（超时降级在此可见）
    ├─ rag.generation                  ← generation.generate()
@@ -103,7 +103,7 @@ admin（delete/reconcile）：`admin.delete_document` / `admin.reconcile`（attr
 
 ### 3.4 基础设施
 
-Milvus 查询延迟与 CPU、PG 连接池占用、model-svc 容器内存、GPU 利用率（生产）：先用 compose 内 node-exporter/cAdvisor 级别的默认项，业务指标优先。
+Milvus 查询延迟与 CPU、PG 连接池占用、embed-svc / rerank-svc 容器内存、GPU 利用率（生产）：先用 compose 内 node-exporter/cAdvisor 级别的默认项，业务指标优先。
 
 ## 4. 日志（Logs）
 

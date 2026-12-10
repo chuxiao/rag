@@ -147,19 +147,19 @@ def _hybrid_search(
 
 
 def _embed_query(query: str) -> list[float]:
-    """Dense query vector: single text through model-svc /embed (batch of 1).
+    """Dense query vector: single text through embed-svc /embed (batch of 1).
     Reuses the writer's embed client (proxy-hardened, dim-validated) — the
     shared-client discipline of ruling 5, applied to /embed."""
     return embed_texts([query])[0]
 
 
 def _rerank(query: str, texts: list[str], *, timeout: float) -> list[tuple[int, float]]:
-    """model-svc /rerank; returns [(candidate_index, score)] best first.
+    """rerank-svc /rerank; returns [(candidate_index, score)] best first.
     top_n is ALWAYS explicit: the endpoint default scores-and-returns every
     candidate, which on CPU would blow the latency budget."""
     with httpx.Client(trust_env=False, timeout=timeout) as client:
         response = client.post(
-            f"{settings.MODEL_SVC_BASE}/rerank",
+            f"{settings.RERANK_SVC_BASE}/rerank",
             json={"query": query, "texts": texts, "top_n": len(texts)},
         )
     response.raise_for_status()

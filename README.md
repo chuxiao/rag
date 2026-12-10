@@ -9,7 +9,7 @@
 | 延迟 | 端到端 P95 < 5s（检索+重排段 < 500ms；本机 CPU 详见基线） |
 | 并发 | 峰值 500 QPS（语义缓存 + 模型分流，生产阶段实现） |
 | 红线 | 越权返回 = 失败；已删内容可查 = 失败 |
-| 测试 | 88 passed（live 全栈，含端到端 e2e） |
+| 测试 | 106 passed（live 全栈，含端到端 e2e） |
 
 ## 架构
 
@@ -22,13 +22,13 @@
            │        rag-api (FastAPI)       │
            │ 改写→缓存→混合检索→权限过滤→重排   │
            │   →LLM 生成→引用校验             │
-           └──┬──────────┬──────────┬─────┘
-              │          │          │
-    ┌─────────▼───┐ ┌────▼─────┐ ┌──▼────────┐
-    │ Milvus 2.6   │ │ model-svc │ │ LLM 服务    │
-    │ 稠密HNSW+BM25 │ │ 嵌入+重排  │ │ 本机Ollama  │
-    │ (可重建)      │ │ (CPU容器) │ │ 生产vLLM    │
-    └─────────┬───┘ └──────────┘ └───────────┘
+           └──┬──────────┬──────────┬──────────┬──┘
+              │          │          │          │
+    ┌─────────▼───┐ ┌───▼──────┐ ┌───▼───────┐ ┌──▼─────────┐
+    │ Milvus 2.6   │ │ embed-svc │ │ rerank-svc │ │ LLM 服务    │
+    │ 稠密HNSW+BM25 │ │ 嵌入      │ │ 重排       │ │ 本机Ollama  │
+    │ (可重建)      │ │ (CPU容器) │ │ (CPU容器)  │ │ 生产vLLM    │
+    └─────────┬───┘ └──────────┘ └───────────┘ └────────────┘
               │ 升级/故障 → 全量重建
     ┌─────────▼──────────────────────────────┐
     │    PostgreSQL 知识层 —— 唯一事实源          │
@@ -54,23 +54,23 @@
 
 ```
 1 台 Mac（Docker Desktop/OrbStack）
-├─ 容器：milvus-standalone(+etcd/minio伴生) / postgres / minio / redis / model-svc(CPU)
+├─ 容器：milvus-standalone(+etcd/minio伴生) / postgres / minio / redis / embed-svc(CPU) / rerank-svc(CPU)
 ├─ 宿主机：Ollama（qwen3:8b，Metal 加速——容器拿不到 GPU，故生成层在宿主）
 └─ 数据：Docker 命名卷（make down 保留；down -v 彻底清空）
 ```
 
-**生产演进**（代码主干不动）：加一台 32GB 机器变双活双实例（`MILVUS_TARGETS` 多目标写入已实现）→ 模型服务换 GPU 镜像 → 补监控与语义缓存。百万级时内存仍单机可容（512 维 ~11GB/实例）。完整两档方案与触发条件见设计文档 §4/§5。
+**生产演进**（代码主干不动）：加一台 32GB 机器变双活双实例（`MILVUS_TARGETS` 多目标写入已实现）→ 模型服务（embed-svc / rerank-svc）换 GPU 镜像 → 补监控与语义缓存。百万级时内存仍单机可容（512 维 ~11GB/实例）。完整两档方案与触发条件见设计文档 §4/§5。
 
 ## 快速开始
 
 前置：Apple Silicon Mac；Docker 运行中；Python 3.12（项目 venv 于 `.venv/`）；宿主机 [Ollama](https://ollama.com) 已装且 `ollama pull qwen3:8b`。
 
 ```bash
-make up          # 1. 起基础设施（等待健康检查通过）
+make up          # 1. 起基础设施 + embed-svc / rerank-svc 两个模型服务（等待健康检查通过）
 make samples     # 2. (可选) 生成样例语料（md/txt/html/带表格PDF）
-make ingest      # 3. 灌库（样例含 malformed.bin 按设计被拒 → CLI exit 1 属预期）
-make api         # 4. 启动查询服务 (127.0.0.1:8002)
-make smoke       # 5. 端到端冒烟：灌→带引用回答→删除→双路不可达
+make ingest      # 3. 灌库（只需 embed-svc 健康；样例含 malformed.bin 按设计被拒 → CLI exit 1 属预期）
+make api         # 4. 启动查询服务 (127.0.0.1:8002；依赖 embed-svc + rerank-svc)
+make smoke       # 5. 端到端冒烟：灌→带引用回答→删除→双路不可达（需两个模型服务 + Ollama）
 ```
 
 提问：
@@ -84,6 +84,13 @@ curl -X POST http://127.0.0.1:8002/query \
 
 **灌自己的文档**：`make ingest BATCH=500 PATHS=/path/to/your/docs`——按内容哈希幂等（重灌同文件自动跳过），分批可断点续灌；十万级 PDF 为主时建议先看 `docs/notes/baseline.md` 的解析吞吐预估。
 
+### 从旧版本升级（model-svc 拆分前）
+
+旧栈只有一个 `model-svc` 容器并占用宿主 8001 端口。拆分后改为 `embed-svc` / `rerank-svc` 两个服务，需按以下步骤升级：
+
+1. 从 `.env` 中删除旧的 `MODEL_SVC_BASE`（已废弃），改用 `EMBED_SVC_BASE` / `RERANK_SVC_BASE`。
+2. 执行 `make up`。该目标带 `--remove-orphans`，会自动移除旧的 `model-svc` 容器，释放其占用的宿主端口，再启动新服务。
+
 ## 常用命令
 
 | 命令 | 作用 |
@@ -93,7 +100,7 @@ curl -X POST http://127.0.0.1:8002/query \
 | `make api` | 启动查询服务（端口 8002） |
 | `make smoke` | 端到端验收冒烟 |
 | `make reconcile` | 每日对账（孤儿清除 + 过期行回写；建议 cron） |
-| `make test ARGS="--skip-infra"` | 全量测试（88 个；`--skip-infra` 离线跑纯逻辑子集） |
+| `make test ARGS="--skip-infra"` | 全量测试（106 个；`--skip-infra` 离线跑纯逻辑子集） |
 | `make samples` | 重新生成样例语料 |
 
 ## 配置
@@ -104,15 +111,16 @@ curl -X POST http://127.0.0.1:8002/query \
 |---|---|---|
 | `MILVUS_TARGETS` | 空（=单实例） | 逗号分隔多 URI，生产双活填 2 个 |
 | `RERANK_CANDIDATES` / `RERANK_TIMEOUT_S` | 20 / 1.5 | 重排预算与超时（CPU 基线见基线文档；生产 GPU 可放宽） |
+| `EMBED_SVC_BASE` / `RERANK_SVC_BASE` | `http://embed-svc:8001` / `http://rerank-svc:8001` | 嵌入/重排服务地址；宿主机侧分别用发布端口 8001 / 8003 |
 | `OLLAMA_MODEL` | qwen3:8b | 生成模型 |
-| `HF_ENDPOINT` | hf-mirror.com | 模型权重下载源（权重缓存 ~3.5GB 入命名卷） |
+| `HF_ENDPOINT` | hf-mirror.com | 模型权重下载源（embed/rerank 权重各 ~2–2.5GB 入命名卷） |
 
-注意：宿主机侧调用（ingest/pytest/api）时 `MODEL_SVC_BASE`/`OLLAMA_BASE` 需用发布端口（Makefile 已处理）；容器侧默认走 compose 服务名。
+注意：宿主机侧调用（ingest/pytest/api）时 `EMBED_SVC_BASE`/`RERANK_SVC_BASE`/`OLLAMA_BASE` 需用发布端口（Makefile 已处理）；容器侧默认走 compose 服务名。
 
 ## 目录结构
 
 ```
-├── docker/            # compose、PG 建表 SQL、model-svc 镜像
+├── docker/            # compose、PG 建表 SQL、embed/rerank 两个入口 + 共享运行时镜像
 ├── services/
 │   ├── common/        # settings / pg / milvus / chunking / ollama
 │   ├── ingest/        # 格式路由解析 → 分块 → 前缀 → 嵌入 → 双写 + CLI
@@ -120,7 +128,7 @@ curl -X POST http://127.0.0.1:8002/query \
 │   └── admin/         # 软删除 + 两类对账（孤儿清除/过期回写）
 ├── scripts/           # smoke 冒烟、样例生成
 ├── data/samples/      # 样例语料
-├── tests/             # 88 tests（live 全栈 + 纯逻辑离线两层）
+├── tests/             # 106 tests（live 全栈 + 纯逻辑离线两层）
 └── docs/              # 设计与执行文档（见下）
 ```
 
@@ -139,4 +147,4 @@ curl -X POST http://127.0.0.1:8002/query \
 - **生产化第一优先**：测试套件与操作数据共用 PG 库/collection（`make test` 会清空已灌数据，`make ingest` 分钟级重建）——接真实语料前需做测试隔离
 - **已声明的 Plan B**（同步管道双轨制完整版、pending_reindex 反向补齐、30 天物理清除、个信加速删除）：见设计文档 §9
 - **Plan C**（评估框架：检索评估集、RAGAS + LLM-as-a-Judge）、**Plan D**（安全专项、可观测性、语义缓存、多轮对话）：见设计文档 §10 触发器
-- 本机 CPU 上重排常态超时降级（RRF 序兜底），生产 GPU 消除——调参见 `RERANK_CANDIDATES`/`RERANK_TIMEOUT_S`
+- 本机 CPU 上 embed-svc / rerank-svc 均为 CPU 容器、无 GPU：嵌入与重排延迟受限，重排常态超时降级（RRF 序兜底），生产换 GPU 镜像后消除——调参见 `RERANK_CANDIDATES`/`RERANK_TIMEOUT_S`

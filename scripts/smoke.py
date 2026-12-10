@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """make smoke (plan acceptance #2): 中文问题 → 带引用的回答 → 删除该文档 → 再查不可达.
 
-Runs against the live `make up` stack (PG / Milvus / MinIO / model-svc /
-Ollama; host-published endpoints, same overrides as `make ingest`). Flow:
+Runs against the live `make up` stack (PG / Milvus / MinIO / embed-svc /
+rerank-svc / Ollama; host-published endpoints, same overrides as `make ingest`).
+Flow:
 
   1. write a unique-content doc to a temp dir and ingest it through the Task 6
      writer (PG truth + Milvus rows + MinIO evidence) — the uuid4 content

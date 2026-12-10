@@ -114,33 +114,50 @@ services:
       retries: 5
     restart: unless-stopped
 
-  model-svc:
+  embed-svc:
     build:
       context: ..
       dockerfile: docker/model-svc.Dockerfile
     environment:
-      # Container-network endpoints (Task-1 controller ruling): the shared
-      # settings defaults are host-side; model-svc does not dial them yet but
-      # the settings object instantiates these names, so they must resolve.
-      PG_DSN: postgresql://rag:rag@postgres:5432/rag
-      MILVUS_URI: http://milvus:19530
-      MINIO_ENDPOINT: minio:9000
-      REDIS_URL: redis://redis:6379/0
-      OLLAMA_BASE: http://host.docker.internal:11434
-      # huggingface.co is unreachable from this network (timeout); weights come
-      # from the mirror into the named volume below on first boot (~3.5GB).
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
     volumes:
-      - model-hf-cache:/models/hf
+      - embed-hf-cache:/models/hf
     ports:
       - "127.0.0.1:8001:8001"
     healthcheck:
-      # python:3.12-slim ships no curl; use the stdlib client instead.
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8001/healthz', timeout=5)"]
+      # Parse /healthz and require ready=true: the endpoint returns 200 even
+      # while the model is still loading, so a bare status check would let
+      # compose report healthy before embeddings are usable.
+      test: ["CMD", "python", "-c", "import json,urllib.request as u; assert json.load(u.urlopen('http://127.0.0.1:8001/healthz', timeout=5))['ready']"]
       interval: 15s
       timeout: 10s
       retries: 5
-      start_period: 900s # first boot downloads model weights before serving
+      # 900s covers the first-boot HF weight download (~2-2.5GB) before the
+      # model is ready; warm boots pass in seconds.
+      start_period: 900s
+    restart: unless-stopped
+
+  rerank-svc:
+    build:
+      context: ..
+      dockerfile: docker/model-svc.Dockerfile
+    command: ["uvicorn", "rerank_app:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+    volumes:
+      - rerank-hf-cache:/models/hf
+    ports:
+      - "127.0.0.1:8003:8001"
+    healthcheck:
+      # Parse /healthz and require ready=true (see embed-svc above): HTTP 200
+      # alone does not mean the reranker is usable.
+      test: ["CMD", "python", "-c", "import json,urllib.request as u; assert json.load(u.urlopen('http://127.0.0.1:8001/healthz', timeout=5))['ready']"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      # 900s covers the first-boot HF weight download (~2-2.5GB); warm boots
+      # pass in seconds.
+      start_period: 900s
     restart: unless-stopped
 
 volumes:
@@ -149,4 +166,5 @@ volumes:
   milvus-data:
   pg-data:
   redis-data:
-  model-hf-cache:
+  embed-hf-cache:
+  rerank-hf-cache:

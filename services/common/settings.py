@@ -1,7 +1,8 @@
 """Shared runtime settings for all services (pydantic-settings).
 
 Environment variable names are fixed by the plan and must not change:
-PG_DSN / MILVUS_URI / MINIO_ENDPOINT / REDIS_URL / OLLAMA_BASE / MODEL_SVC_BASE.
+PG_DSN / MILVUS_URI / MINIO_ENDPOINT / REDIS_URL / OLLAMA_BASE /
+EMBED_SVC_BASE / RERANK_SVC_BASE.
 Values default to the local `make up` stack (host-side endpoints).
 
 Task 6 additions (controller ruling 5 + evidence store):
@@ -13,9 +14,10 @@ Task 6 additions (controller ruling 5 + evidence store):
 - OLLAMA_MODEL: chat model used for the document-level contextual prefix.
 - RERANK_TIMEOUT_S / RERANK_CANDIDATES (Task 7 + final review): rerank
   timeout and candidate budget; both degrade to fused RRF order on expiry.
-Note for HOST-side callers (pytest / make ingest): MODEL_SVC_BASE and
-OLLAMA_BASE default to in-compose names; override them with the published
-ports, e.g. MODEL_SVC_BASE=http://127.0.0.1:8001 OLLAMA_BASE=http://127.0.0.1:11434
+Note for HOST-side callers (pytest / make ingest): EMBED_SVC_BASE,
+RERANK_SVC_BASE and OLLAMA_BASE default to in-compose names; override them
+with the published ports, e.g. EMBED_SVC_BASE=http://127.0.0.1:8001
+RERANK_SVC_BASE=http://127.0.0.1:8003 OLLAMA_BASE=http://127.0.0.1:11434
 (the Makefile `ingest` target and tests/test_ingest.py do this).
 """
 
@@ -34,7 +36,8 @@ class Settings(BaseSettings):
     MINIO_ENDPOINT: str = "localhost:9000"
     REDIS_URL: str = "redis://localhost:6379/0"
     OLLAMA_BASE: str = "http://host.docker.internal:11434"
-    MODEL_SVC_BASE: str = "http://model-svc:8001"
+    EMBED_SVC_BASE: str = "http://embed-svc:8001"
+    RERANK_SVC_BASE: str = "http://rerank-svc:8001"
 
     MILVUS_TARGETS: str = ""  # comma-separated; empty -> [MILVUS_URI]
     MINIO_ACCESS_KEY: str = "minioadmin"

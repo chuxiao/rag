@@ -8,7 +8,7 @@ exit code is honest: 0 only when every file landed (or was skipped), 1 when
 ANY failure occurred — the batch still completes and prints the summary.
 
 Startup order: PG schema (idempotent) -> chunks_v1 on EVERY MILVUS_TARGET
-(ruling 5) -> batch loop. Host-side callers must override MODEL_SVC_BASE and
+(ruling 5) -> batch loop. Host-side callers must override EMBED_SVC_BASE and
 OLLAMA_BASE to the published ports — the Makefile ingest target does this.
 """
 
