@@ -181,8 +181,14 @@ def ingest_file(
     approved_by: str | None = None,
     source_uri: str | None = None,
     effective_at: int | None = None,
+    expired_at: int | None = None,
 ) -> IngestResult:
     """Ingest one file end-to-end; returns an IngestResult.
+
+    `expired_at` (unix seconds; default None = open-ended current version,
+    ruling 4) seeds the chunk window on BOTH the PG truth and the Milvus
+    derived row — Task 7's retrieval tests use it to write pre-expired rows
+    without desyncing PG from Milvus.
 
     Raises UnknownFormatError for unsupported extensions (fail-closed ruling:
     nothing is written anywhere). Other unexpected errors propagate — the
@@ -240,7 +246,7 @@ def ingest_file(
             "acl_labels": labels,
             "acl_domain": domain,
             "effective_at": eff,
-            "expired_at": None,  # current version: open-ended (ruling 4)
+            "expired_at": expired_at,  # None = open-ended current version (ruling 4)
             "status": 1,
         }
         for chunk, text in zip(chunks, final_texts)
@@ -286,7 +292,7 @@ def ingest_file(
             "acl_labels": labels,
             "acl_domain": domain,
             "effective_at": eff,
-            "expired_at": None,
+            "expired_at": expired_at,
             "status": 1,
         }
         for chunk_id, text, vector in zip(chunk_ids, final_texts, vectors)

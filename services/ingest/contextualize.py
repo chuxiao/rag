@@ -17,9 +17,7 @@ from __future__ import annotations
 import logging
 import re
 
-import httpx
-
-from services.common.settings import settings
+from services.common.ollama import OllamaClient
 
 logger = logging.getLogger(__name__)
 
@@ -44,23 +42,14 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 def make_prefix(doc_text: str, *, doc_title: str = "", timeout: float = PREFIX_TIMEOUT_S) -> str:
     """Return the document-level prefix, or "" on any degradation (never raises)."""
     prompt = _PROMPT.format(title=doc_title or "（未提供）", body=doc_text[:_BODY_LIMIT])
+    client = OllamaClient(timeout=timeout)  # the shared chat client (Task 7 ruling 5)
     try:
-        with httpx.Client(trust_env=False, timeout=timeout) as client:
-            # trust_env=False: this Mac's system proxy settings hijack localhost
-            # httpx calls (observed in Task 4: connect refused -> 60s hang).
-            response = client.post(
-                f"{settings.OLLAMA_BASE}/api/chat",
-                json={
-                    "model": settings.OLLAMA_MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": False,
-                    "think": False,
-                },
-            )
-        response.raise_for_status()
-        content = response.json()["message"]["content"]
+        content = client.chat(
+            [{"role": "user", "content": prompt}],
+            options={"think": False},  # top-level payload key, as verified in Task 6
+        )
     except Exception as exc:  # transport / HTTP / shape errors -> degrade
-        logger.warning("contextualize degraded (Ollama %s): %s", settings.OLLAMA_BASE, exc)
+        logger.warning("contextualize degraded (Ollama %s): %s", client.base_url, exc)
         return ""
     return _clean(content)
 

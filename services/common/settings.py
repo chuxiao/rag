@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     MINIO_SECURE: bool = False
     OLLAMA_MODEL: str = "qwen3:8b"
 
+    # Task 7 (R10): /rerank httpx timeout; on expiry retrieval falls back to
+    # fused RRF order and counts the degradation.
+    RERANK_TIMEOUT_S: float = 1.5
+
 
 def milvus_targets() -> list[str]:
     """Parse MILVUS_TARGETS; fall back to the single settings.MILVUS_URI."""
