@@ -403,3 +403,57 @@ def test_g_milvus_target_failure_marks_pending_reindex(pg_ready, monkeypatch, tm
         (str(result.doc_id),),
     )
     assert audit_rows[0][0] == 1, "pending_reindex must leave an audit row"
+
+
+def test_h_version_switch_keeps_both_versions_evidence(pg_ready, tmp_path):
+    """Final-review Important #4: evidence object keys carry the version_id
+    segment, so re-ingesting changed content under the same source_uri opens
+    v2 WITHOUT overwriting v1's MinIO evidence — every version's
+    evidence_refs must keep pointing at live objects."""
+    from services.ingest.writer import EVIDENCE_BUCKET, _minio_client, ingest_file
+
+    marker = _unique_text("evidence-v")
+    src_uri = f"test://{marker}/evidence-notes.md"
+
+    v1_path = tmp_path / "evidence-notes.md"
+    v1_path.write_text(
+        f"{marker} 第一版：星尘-7 数据同步服务默认最多重试 5 次。\n\n"
+        "退避策略：重试间隔固定 200ms。",
+        encoding="utf-8",
+    )
+    r1 = ingest_file(v1_path, source_uri=src_uri)
+    assert r1.status == "created"
+
+    v2_path = tmp_path / "evidence-notes-v2.md"
+    v2_path.write_text(
+        f"{marker} 第二版：星尘-7 数据同步服务默认最多重试 8 次。\n\n"
+        "新增熔断策略：连续失败三次后暂停同步五分钟。",
+        encoding="utf-8",
+    )
+    r2 = ingest_file(v2_path, source_uri=src_uri)
+    assert r2.status == "updated", "changed content under one uri must switch versions"
+    assert r2.doc_id == r1.doc_id, "version switch stays on the same document"
+
+    versions = _pg_query(
+        "SELECT version, id, evidence_refs FROM document_versions "
+        "WHERE doc_id = %s AND version <= 2 ORDER BY version",
+        (r1.doc_id,),
+    )
+    assert [v for v, _, _ in versions] == [1, 2], "v1 and v2 rows must both exist"
+
+    client = _minio_client()
+    seen_keys: dict[int, list[str]] = {}
+    for version, version_id, refs in versions:
+        assert len(refs) == 2, f"v{version} must record original + parsed keys"
+        assert all(f"/{version_id}/" in key for key in refs), (
+            f"v{version} keys must be scoped to its version_id {version_id}, got {refs}"
+        )
+        seen_keys[version] = list(refs)
+        for key in refs:  # BOTH versions' objects exist — nothing was overwritten
+            stat = client.stat_object(EVIDENCE_BUCKET, key)
+            assert stat.size > 0, f"v{version} evidence object {key} is empty"
+
+    assert set(seen_keys[1]).isdisjoint(seen_keys[2]), (
+        "v1 and v2 must occupy distinct object keys"
+    )
+

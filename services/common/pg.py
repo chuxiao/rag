@@ -307,7 +307,8 @@ def insert_version_with_chunks(
 
 def set_open_version_evidence(doc_id: int, evidence_refs: Sequence[str]) -> None:
     """Record the MinIO evidence keys on the document's still-open version row
-    (called right after upload, when the doc_id-keyed object names exist)."""
+    (called right after upload; the open row is the version the writer just
+    created, and the keys are version-scoped {doc_id}/{version_id}/...)."""
     with get_pool().connection() as conn:
         conn.execute(
             "UPDATE document_versions SET evidence_refs = %s "

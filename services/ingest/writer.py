@@ -20,8 +20,11 @@ report (parse / chunk / prefix / embed / pg / minio / milvus):
    source_uri re-ingested with changed content) gets
    insert_version_with_chunks — same atomicity.
 5. MINIO EVIDENCE (ruling 8): original bytes + parsed markdown under
-   rag-evidence/{doc_id}/...; keys recorded in document_versions.evidence_refs.
-   A MinIO failure is logged and skipped (R2: degradation must not block).
+   rag-evidence/{doc_id}/{version_id}/...; keys recorded in
+   document_versions.evidence_refs. The version_id segment (final-review fix)
+   keeps a version switch from overwriting the previous version's evidence
+   objects while its refs still point at those keys. A MinIO failure is
+   logged and skipped (R2: degradation must not block).
 6. MILVUS TARGETS (ruling 5): one insert loop over MILVUS_TARGETS
    (default: the single settings.MILVUS_URI). Any target failure flips the
    document to status=2 pending_reindex (pg.mark_pending_reindex) and the
@@ -65,8 +68,9 @@ _bucket_ready = False
 
 
 def blocks_to_markdown(blocks: Sequence[Any]) -> str:
-    """Render parsed Blocks back to markdown — the {doc_id}/parsed.md object
-    stored in MinIO (ruling 8: the parsed artifact is evidence)."""
+    """Render parsed Blocks back to markdown — the {doc_id}/{version_id}/
+    parsed.md object stored in MinIO (ruling 8: the parsed artifact is
+    evidence)."""
     parts: list[str] = []
     for b in blocks:
         if b.type == "heading":
@@ -123,16 +127,24 @@ def _minio_client():
     )
 
 
-def _store_evidence(doc_id: int, ext: str, raw: bytes, parsed_md: str) -> list[str]:
-    """Upload original bytes + parsed markdown; returns the object keys."""
+def _store_evidence(
+    doc_id: int, version_id: int, ext: str, raw: bytes, parsed_md: str
+) -> list[str]:
+    """Upload original bytes + parsed markdown; returns the object keys.
+
+    Keys are version-scoped ({doc_id}/{version_id}/...) so a version switch
+    (same source_uri, changed content) never overwrites the previous version's
+    evidence objects — document_versions.evidence_refs of EVERY version must
+    keep pointing at live objects (final-review Important #4). No migration of
+    legacy doc_id-only keys: no real data exists yet (samples only)."""
     global _bucket_ready
     client = _minio_client()
     if not _bucket_ready:
         if not client.bucket_exists(EVIDENCE_BUCKET):
             client.make_bucket(EVIDENCE_BUCKET)
         _bucket_ready = True
-    original_key = f"{doc_id}/original{ext}"
-    parsed_key = f"{doc_id}/parsed.md"
+    original_key = f"{doc_id}/{version_id}/original{ext}"
+    parsed_key = f"{doc_id}/{version_id}/parsed.md"
     md_bytes = parsed_md.encode("utf-8")
     client.put_object(
         EVIDENCE_BUCKET, original_key, io.BytesIO(raw), length=len(raw),
@@ -276,7 +288,9 @@ def ingest_file(
 
     _t = time.perf_counter()
     try:
-        evidence_keys = _store_evidence(doc_id, ext, raw, blocks_to_markdown(blocks))
+        evidence_keys = _store_evidence(
+            doc_id, version_id, ext, raw, blocks_to_markdown(blocks)
+        )
         pg.set_open_version_evidence(doc_id, evidence_keys)
     except Exception as exc:  # evidence upload degrades, never blocks (R2)
         logger.warning("evidence upload failed for doc %s: %s", doc_id, exc)
