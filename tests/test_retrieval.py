@@ -347,6 +347,74 @@ def test_f_rerank_budget_caps_input_and_result(corpus, monkeypatch):
     assert [c.score for c in result.chunks] == pytest.approx([0.6, 0.5])
 
 
+def test_g_empty_acl_labels_row_invisible_for_any_group(milvus_ready):
+    """Final-review Important #6 (plan Review Focus #2 pinned behaviorally):
+    fail-closed ACL is not just the empty-user_groups early return — a Milvus
+    row with acl_labels=[] matches NO array_contains_any group filter, so it
+    is invisible under ANY user_groups, while a sibling row carrying a proper
+    label under the same query stays visible (the guard is non-vacuous).
+
+    Rows are hand-inserted raw, mirroring the sanctioned orphan-construction
+    pattern of tests/test_delete_reconcile.py — but with REAL query-family
+    embeddings, so the fused RRF list provably carries both rows (a dummy
+    dense vector would rank them out of the candidate pool and the pin would
+    test nothing). A time-filter-only pool check pins that membership first;
+    the two rows are text/vector/time identical, ONLY acl_labels differs — so
+    whatever disappears under the ACL expr is the ACL filter's doing."""
+    import services.rag_api.retrieval as retrieval
+
+    marker = f"EMPTYACL-{uuid.uuid4().hex[:12]}"
+    text = f"{marker}：机密轮换周期说明，该机密的轮换周期为每 300 秒一次。"
+    now = int(time.time())
+    base = int(time.time() * 1000)  # far above any local PG chunk identity
+    empty_id, labeled_id = base, base + 1
+    rows = [
+        {
+            "id": row_id,
+            "text": text,
+            "dense": retrieval._embed_query(text),  # writer-equivalent vector
+            "doc_id": row_id,
+            "version_id": 1,
+            "acl_labels": labels,
+            "acl_domain": "public",
+            "effective_at": now - 60,
+            "expired_at": None,  # open-ended current version (ruling 4)
+            "status": 1,
+        }
+        for row_id, labels in ((empty_id, []), (labeled_id, ["public"]))
+    ]
+    milvus_ready.insert(COLLECTION, rows)
+    milvus_ready.flush(COLLECTION)
+    try:
+        _wait_visible(milvus_ready, empty_id)
+        _wait_visible(milvus_ready, labeled_id)
+
+        query = f"{marker} 的轮换周期是什么？"
+        query_vec = retrieval._embed_query(query)
+
+        # Candidate-pool proof: with the ACL expr removed (time filter only),
+        # BOTH rows surface — the empty-label row IS searchable and the next
+        # assertions cannot pass vacuously.
+        pool = retrieval._hybrid_search(
+            milvus_ready, query, query_vec, retrieval.build_time_filter(), limit=10
+        )
+        pool_ids = [hit["id"] for hit in pool]
+        assert empty_id in pool_ids and labeled_id in pool_ids, (
+            f"fixture rows must be in the time-filtered candidate pool: {pool_ids}"
+        )
+
+        for groups in (["public"], ["groupA"], ["不存在的组"]):
+            result = retrieval.retrieve(query, groups, top_k=10)
+            ids = [c.id for c in result.chunks]
+            assert empty_id not in ids, f"acl_labels=[] row leaked for groups={groups}"
+            if groups == ["public"]:
+                assert labeled_id in ids, (
+                    f"sibling row with a proper label must stay visible: {ids}"
+                )
+    finally:
+        milvus_ready.delete(COLLECTION, filter=f"id in [{empty_id}, {labeled_id}]")
+
+
 # --------------------------------------------------------------------------- #
 # services/common/ollama.py (Task 7 deliverable; generation wires it in Task 8)
 # --------------------------------------------------------------------------- #
