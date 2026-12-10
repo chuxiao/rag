@@ -11,6 +11,8 @@ Task 6 additions (controller ruling 5 + evidence store):
 - MINIO_ACCESS_KEY / MINIO_SECRET_KEY / MINIO_SECURE: evidence-bucket
   credentials (compose default minioadmin/minioadmin over plain HTTP).
 - OLLAMA_MODEL: chat model used for the document-level contextual prefix.
+- RERANK_TIMEOUT_S / RERANK_CANDIDATES (Task 7 + final review): rerank
+  timeout and candidate budget; both degrade to fused RRF order on expiry.
 Note for HOST-side callers (pytest / make ingest): MODEL_SVC_BASE and
 OLLAMA_BASE default to in-compose names; override them with the published
 ports, e.g. MODEL_SVC_BASE=http://127.0.0.1:8001 OLLAMA_BASE=http://127.0.0.1:11434
@@ -43,6 +45,12 @@ class Settings(BaseSettings):
     # Task 7 (R10): /rerank httpx timeout; on expiry retrieval falls back to
     # fused RRF order and counts the degradation.
     RERANK_TIMEOUT_S: float = 1.5
+
+    # Final-review ruling (T7 deferred minor): the rerank candidate budget is
+    # env-tunable like the timeout. Default 20 = the CPU budget from
+    # docs/notes/baseline.md (~2.3s upper bound); production GPU can raise it
+    # without a code change.
+    RERANK_CANDIDATES: int = 20
 
 
 def milvus_targets() -> list[str]:

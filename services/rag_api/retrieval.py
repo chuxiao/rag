@@ -22,7 +22,8 @@ Controller rulings baked into this module:
    Function tokenizes server-side (the client never computes sparse vectors).
 
 4. Rerank timeout degradation (ruling 4 / R10): /rerank runs over at most
-   `rerank_candidates` (default 20 — the CPU budget from docs/notes/baseline.md,
+   `rerank_candidates` (default from settings.RERANK_CANDIDATES / env
+   RERANK_CANDIDATES = 20 — the CPU budget from docs/notes/baseline.md,
    ~2.3s upper bound) with settings.RERANK_TIMEOUT_S (env RERANK_TIMEOUT_S,
    default 1.5). On timeout/exception the response falls back to the fused RRF
    order, module-level `degradation_count` increments and a warning is logged.
@@ -55,7 +56,6 @@ logger = logging.getLogger(__name__)
 FETCH_PER_PATH = 50  # ruling 3: top-50 dense + top-50 sparse per path
 RRF_K = 60  # ruling 3: fusion constant, pinned by the plan
 HYBRID_EF = 64  # HNSW search ef; >= FETCH_PER_PATH so top-50 recall is reachable
-DEFAULT_RERANK_CANDIDATES = 20  # CPU budget: ~2.3s upper bound (baseline.md)
 
 # R10 in-process metric: how many responses fell back to RRF order this process.
 degradation_count = 0
@@ -181,7 +181,7 @@ def retrieve(
     query: str,
     user_groups: list[str],
     top_k: int = 5,
-    rerank_candidates: int = DEFAULT_RERANK_CANDIDATES,
+    rerank_candidates: int | None = None,
 ) -> RetrievalResult:
     """Hybrid retrieval for one query under one ACL identity.
 
@@ -190,18 +190,23 @@ def retrieve(
     returns the fused RRF order (not flagged degraded — rerank was not asked
     for).
 
-    top_k is applied after rerank. rerank_candidates is a HARD budget: the
-    rerank call receives at most that many candidates, and a successful rerank
-    returns at most min(top_k, rerank_candidates) entries — candidates beyond
-    the budget are dropped, never padded with raw RRF scores (that would mix
-    two score scales in one ranked list). The degraded fallback and the
-    rerank-skip path are NOT budget-capped: they cost no rerank work and honor
-    top_k fully.
+    rerank_candidates=None (the default) reads the budget from
+    settings.RERANK_CANDIDATES (env RERANK_CANDIDATES, default 20 — the CPU
+    budget from docs/notes/baseline.md), so the budget is env-tunable like
+    RERANK_TIMEOUT_S. top_k is applied after rerank. rerank_candidates is a
+    HARD budget: the rerank call receives at most that many candidates, and a
+    successful rerank returns at most min(top_k, rerank_candidates) entries —
+    candidates beyond the budget are dropped, never padded with raw RRF scores
+    (that would mix two score scales in one ranked list). The degraded
+    fallback and the rerank-skip path are NOT budget-capped: they cost no
+    rerank work and honor top_k fully.
     """
     timings: dict[str, float] = {}
     groups = [g for g in user_groups if g]
     if not groups:  # ruling 2: fail-closed before ANY work
         return RetrievalResult([], False, timings)
+
+    budget = rerank_candidates if rerank_candidates is not None else settings.RERANK_CANDIDATES
 
     _t = time.perf_counter()
     query_vec = _embed_query(query)
@@ -210,19 +215,19 @@ def retrieve(
     expr = f"{build_time_filter()} && {acl_filter(groups)}"
 
     _t = time.perf_counter()
-    # Fused depth is independent of the rerank budget: rerank_candidates<=0
-    # still needs top_k results, and limit=0 is illegal for hybrid_search.
+    # Fused depth is independent of the rerank budget: budget<=0 still needs
+    # top_k results, and limit=0 is illegal for hybrid_search.
     fused = _hybrid_search(
         _get_client(), query, query_vec, expr,
-        limit=max(rerank_candidates, top_k),
+        limit=max(budget, top_k),
     )
     timings["milvus"] = time.perf_counter() - _t
 
-    if not fused or rerank_candidates <= 0:
+    if not fused or budget <= 0:
         chunks = [_to_chunk(hit, hit["distance"]) for hit in fused[:top_k]]
         return RetrievalResult(chunks, False, timings)
 
-    texts = [hit["entity"]["text"] for hit in fused[:rerank_candidates]]
+    texts = [hit["entity"]["text"] for hit in fused[:budget]]
     _t = time.perf_counter()
     try:
         ranked = _rerank(query, texts, timeout=settings.RERANK_TIMEOUT_S)
