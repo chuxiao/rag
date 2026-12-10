@@ -89,6 +89,19 @@ def build_index_params():
     return index_params
 
 
+_clients: dict[str, MilvusClient] = {}
+
+
+def get_client(uri: str | None = None) -> MilvusClient:
+    """Process-wide cached MilvusClient per uri (Task 9 admin layer: delete /
+    reconcile fan out over MILVUS_TARGETS). Connection only — the caller
+    ensures the collection exists (writer startup discipline)."""
+    uri = uri if uri is not None else settings.MILVUS_URI
+    if uri not in _clients:
+        _clients[uri] = MilvusClient(uri=uri, timeout=60.0)
+    return _clients[uri]
+
+
 def ensure_collection(uri: str | None = None) -> None:
     """Create `chunks_v1` (schema + indexes) on the configured Milvus if absent.
 

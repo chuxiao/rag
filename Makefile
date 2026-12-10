@@ -19,7 +19,7 @@ MODEL_SVC_HOST ?= http://127.0.0.1:8001
 OLLAMA_HOST ?= http://127.0.0.1:11434
 HF_ENDPOINT ?= https://hf-mirror.com
 
-.PHONY: up down test ingest api samples ps logs
+.PHONY: up down test ingest api samples smoke reconcile ps logs
 
 up: ## Start the infra stack and wait for health checks
 	cd $(COMPOSE_DIR) && docker compose up -d --wait
@@ -44,6 +44,13 @@ api: ## Run the rag_api query service (uvicorn services.rag_api.app:app, port 80
 
 samples: ## (Re)generate the data/samples corpus deterministically
 	$(PY) scripts/gen_samples.py
+
+smoke: ## End-to-end smoke: ingest -> cited answer -> delete -> unreachable (plan acceptance #2)
+	MODEL_SVC_BASE=$(MODEL_SVC_HOST) OLLAMA_BASE=$(OLLAMA_HOST) \
+	$(PY) scripts/smoke.py
+
+reconcile: ## Run the admin reconciliation job (per-target class-1/class-2 counts; exit 1 on error)
+	$(PY) -m services.admin.reconcile
 
 ps: ## Show stack container status
 	cd $(COMPOSE_DIR) && docker compose ps

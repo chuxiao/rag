@@ -158,6 +158,25 @@ def _wait_visible(milvus_ready, doc_id: int, *, seconds: float = 30.0) -> None:
     pytest.fail(f"doc {doc_id} not visible in milvus within {seconds}s (count={last})")
 
 
+def _wait_gone(milvus_ready, doc_id: int, *, seconds: float = 30.0) -> None:
+    """Mirror of _wait_visible for the delete path (Task 9): poll until the
+    doc's rows leave the collection instead of flaking on a one-shot query."""
+    deadline = time.monotonic() + seconds
+    last = -1
+    while time.monotonic() < deadline:
+        try:
+            rows = milvus_ready.query(
+                COLLECTION, filter=f"doc_id == {doc_id}", output_fields=["count(*)"]
+            )
+            last = int(rows[0]["count(*)"])
+            if last == 0:
+                return
+        except Exception:
+            pass
+        time.sleep(1.0)
+    pytest.fail(f"doc {doc_id} still present in milvus after delete (count={last})")
+
+
 @pytest.fixture(scope="module")
 def _corpus_cache() -> dict:
     return {}
@@ -360,3 +379,77 @@ def test_e_history_reaches_chat_boundary_after_system_prompt(corpus, api_client)
     assert messages[1] == HISTORY[0], "history turn 1 passed through verbatim"
     assert messages[2] == HISTORY[1], "history turn 2 passed through verbatim"
     assert Q_RETRY in messages[-1]["content"], "question lands in the final user turn"
+
+
+# --------------------------------------------------------------------------- #
+# (f) R4 red line at the API boundary (Task 9): after delete_document BOTH
+# retrieve() and POST /query return nothing referencing the deleted doc.
+# Self-contained doc — the shared corpus stays intact for (a)-(e).
+# --------------------------------------------------------------------------- #
+
+
+def test_f_deleted_document_unreachable_after_delete(
+    tmp_path, milvus_ready, pg_ready, api_client
+):
+    from services.admin.delete import delete_document
+    from services.common import pg
+    from services.ingest.writer import ingest_file
+    from services.rag_api.retrieval import retrieve
+
+    run = uuid.uuid4().hex[:12]
+    marker = f"DOC-{run}-F"
+    path = tmp_path / "stardust8-sunset.md"
+    path.write_text(
+        f"# 星尘-8 无人值守站运维说明\n\n"
+        f"文档编号 {marker}。\n\n"
+        f"## 巡检周期\n\n"
+        f"星尘-8 无人值守站的巡检周期为 14 天一次；巡检数据当日回传，"
+        f"连续两个周期未回传时触发 P3 告警。\n",
+        encoding="utf-8",
+    )
+    question = "星尘-8 无人值守站的巡检周期是多久？"
+
+    result = ingest_file(path)
+    assert result.doc_id > 0, "ingest produced no doc"
+    assert result.targets_failed == [], f"milvus write failed: {result.targets_failed}"
+    _wait_visible(milvus_ready, result.doc_id)
+
+    with pg.get_pool().connection() as conn:
+        deleted_chunk_ids = {
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM chunks WHERE doc_id = %s", (result.doc_id,)
+            ).fetchall()
+        }
+
+    # the red line must be non-vacuous: the doc is reachable before the delete
+    pre = retrieve(question, ["public"], top_k=10)
+    assert result.doc_id in {c.doc_id for c in pre.chunks}, (
+        f"fixture doc {result.doc_id} not retrievable before delete"
+    )
+
+    deleted = delete_document(result.doc_id)
+    assert sorted(deleted.chunk_ids) == sorted(deleted_chunk_ids)
+    _wait_gone(milvus_ready, result.doc_id)
+
+    post = retrieve(question, ["public"], top_k=10)
+    post_chunk_ids = {c.id for c in post.chunks}
+    assert result.doc_id not in {c.doc_id for c in post.chunks}
+    assert not (post_chunk_ids & deleted_chunk_ids), (
+        f"deleted chunks still retrieved: {sorted(post_chunk_ids & deleted_chunk_ids)}"
+    )
+
+    response = api_client.post("/query", json={"question": question, "user_groups": ["public"]})
+    assert response.status_code in (200, 503), response.text
+    body = response.json()
+    citations = (
+        body["citations"]
+        if response.status_code == 200
+        else body["retrieval"]["citations"]
+    )
+    for citation in citations:
+        assert citation["doc_id"] != result.doc_id, (
+            f"/query still cites the deleted doc: {citation}"
+        )
+    if response.status_code == 200:
+        assert marker not in body["answer"]

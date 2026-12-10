@@ -366,6 +366,46 @@ def mark_deleted(doc_id: int) -> list[int]:
     return flipped
 
 
+def active_chunk_ids() -> set[int]:
+    """Task 9 reconcile baseline: every chunk id whose status is still 1.
+
+    "Active" here means NOT soft-deleted — window-closed chunks (expired_at
+    <= now, closed by a version switch) deliberately STAY in this set:
+    reconcile must keep them (class 2 syncs their Milvus expired_at) instead
+    of purging them as orphans, because history queryability by date lives in
+    Milvus too.
+    """
+    with get_pool().connection() as conn:
+        rows = conn.execute("SELECT id FROM chunks WHERE status = 1").fetchall()
+    return {row[0] for row in rows}
+
+
+def expired_chunk_windows(now_ts: int) -> dict[int, int]:
+    """Task 9 class-2 candidates: still-active chunks whose time window has
+    already closed, {chunk_id: expired_at}. These rows must stay queryable in
+    Milvus carrying the PG expired_at value — reconcile upserts that value
+    into any Milvus row of theirs that still carries NULL."""
+    with get_pool().connection() as conn:
+        rows = conn.execute(
+            "SELECT id, expired_at FROM chunks "
+            "WHERE status = 1 AND expired_at IS NOT NULL AND expired_at <= %s",
+            (now_ts,),
+        ).fetchall()
+    return {row[0]: row[1] for row in rows}
+
+
+def write_audit(*, actor: str, action: str, target: str, evidence: Mapping[str, Any]) -> None:
+    """Audit row with an explicit actor: the admin/reconcile layer records its
+    own operations (actor="admin_cli" / "reconcile") next to the "system" rows
+    the pg writers emit. Operation metadata only — never content fragments (R4)."""
+    with get_pool().connection() as conn:
+        conn.execute(
+            "INSERT INTO audit_log (actor, action, target, evidence) "
+            "VALUES (%s, %s, %s, %s)",
+            (actor, action, target, Jsonb(dict(evidence))),
+        )
+
+
 def active_chunks_by_doc(doc_id: int, at_ts: int) -> list[dict]:
     """Read the document's knowledge state at unix-second timestamp `at_ts`:
     chunks with status = 1, effective_at <= at_ts and not yet expired

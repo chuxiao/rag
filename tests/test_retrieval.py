@@ -3,11 +3,12 @@ pushdown -> cross-encoder rerank with timeout degradation.
 
 Self-contained by design: the Task 6 sample corpus (12 docs / 56 chunks) is
 wiped whenever the full suite runs (test_pg_schema TRUNCATEs PG,
-test_milvus_schema drops chunks_v1 — known fixture-design issue deferred to
-Task 9), so every test here ingests its own unique-content documents via
-services.ingest.writer.ingest_file (uuid4 markers inside the content keep the
-sha256 idempotency gate from skipping) and only then retrieves against the
-live stack.
+test_milvus_schema drops chunks_v1 — the residue side is healed operationally
+by the Task 9 reconcile job; test_f's budget precondition was made
+self-contained in Task 9 as well), so every test here ingests its own
+unique-content documents via services.ingest.writer.ingest_file (uuid4
+markers inside the content keep the sha256 idempotency gate from skipping)
+and only then retrieves against the live stack.
 
 The three fixture documents share one module-scoped ingest (one Ollama prefix
 call + one embed pass each):
@@ -302,7 +303,15 @@ def test_f_rerank_budget_caps_input_and_result(corpus, monkeypatch):
     returns at most min(top_k, rerank_candidates) entries. Candidates beyond
     the budget are dropped — never padded with raw RRF scores (that would mix
     two score scales in one ranked list). Degraded/skip paths are not
-    budget-capped: they cost no rerank work and honor top_k fully."""
+    budget-capped: they cost no rerank work and honor top_k fully.
+
+    Budget 2 (not the old 5): this test must be SELF-CONTAINED on a wiped
+    stack (Task 9 — the known test_milvus_schema drop + test_pg_schema
+    TRUNCATE leaves only docA's 3 public chunks as the candidate pool, which
+    made the old `> 5` precondition unsatisfiable in full-suite order). The
+    pinned behavior is unchanged: top_k=10 still asks for more than the
+    budget, the budget caps the rerank input and the result, and one
+    candidate beyond the budget is dropped."""
     import services.rag_api.retrieval as retrieval
 
     seen: dict[str, list] = {"texts": [], "fused": []}
@@ -325,17 +334,17 @@ def test_f_rerank_budget_caps_input_and_result(corpus, monkeypatch):
     monkeypatch.setattr(retrieval, "_hybrid_search", spy_hybrid)
     monkeypatch.setattr(retrieval, "_rerank", spy_rerank)
 
-    result = retrieval.retrieve(Q_KEY, ["public"], top_k=10, rerank_candidates=5)
+    result = retrieval.retrieve(Q_KEY, ["public"], top_k=10, rerank_candidates=2)
 
     assert result.degraded is False
-    assert len(seen["fused"]) > 5, "fixture corpus must offer more than 5 candidates"
-    assert len(seen["texts"]) == 5, "rerank must receive exactly the budgeted 5 texts"
-    assert len(result.chunks) == 5, "result truncates at the rerank budget, not top_k"
+    assert len(seen["fused"]) > 2, "fixture corpus must offer more candidates than the budget"
+    assert len(seen["texts"]) == 2, "rerank must receive exactly the budgeted 2 texts"
+    assert len(result.chunks) == 2, "result truncates at the rerank budget, not top_k"
 
     # The result IS the rerank output over the budgeted subset: fused order
     # reversed, carrying the spy's scores (no raw-RRF padding entries).
-    assert [c.id for c in result.chunks] == [h["id"] for h in seen["fused"][:5][::-1]]
-    assert [c.score for c in result.chunks] == pytest.approx([0.9, 0.8, 0.7, 0.6, 0.5])
+    assert [c.id for c in result.chunks] == [h["id"] for h in seen["fused"][:2][::-1]]
+    assert [c.score for c in result.chunks] == pytest.approx([0.6, 0.5])
 
 
 # --------------------------------------------------------------------------- #
