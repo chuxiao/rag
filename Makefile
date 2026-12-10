@@ -19,7 +19,7 @@ MODEL_SVC_HOST ?= http://127.0.0.1:8001
 OLLAMA_HOST ?= http://127.0.0.1:11434
 HF_ENDPOINT ?= https://hf-mirror.com
 
-.PHONY: up down test ingest samples ps logs
+.PHONY: up down test ingest api samples ps logs
 
 up: ## Start the infra stack and wait for health checks
 	cd $(COMPOSE_DIR) && docker compose up -d --wait
@@ -37,6 +37,10 @@ endif
 ingest: ## Ingest docs into PG+Milvus+MinIO (make ingest BATCH=200 PATHS=data/samples)
 	MODEL_SVC_BASE=$(MODEL_SVC_HOST) OLLAMA_BASE=$(OLLAMA_HOST) HF_ENDPOINT=$(HF_ENDPOINT) \
 	$(PY) -m services.ingest.cli --batch $(BATCH) --paths $(PATHS)
+
+api: ## Run the rag_api query service (uvicorn services.rag_api.app:app, port 8002)
+	MODEL_SVC_BASE=$(MODEL_SVC_HOST) OLLAMA_BASE=$(OLLAMA_HOST) \
+	$(PY) -m uvicorn services.rag_api.app:app --host 127.0.0.1 --port 8002
 
 samples: ## (Re)generate the data/samples corpus deterministically
 	$(PY) scripts/gen_samples.py

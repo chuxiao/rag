@@ -1,1 +1,1 @@
-"""RAG API layer: retrieval core (Task 7); generation wiring arrives in Task 8."""
+"""RAG API layer: retrieval core (Task 7) + generation & /query endpoint (Task 8)."""
