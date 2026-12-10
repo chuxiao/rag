@@ -15,7 +15,9 @@ Controller rulings baked into this module:
 
 2. Citation guard: materials are numbered [1]..[N] in the user turn, so a
    citation [n] maps to chunks[n-1] and is valid iff n ∈ 1..N — that is the
-   "must map to a chunk id in THIS retrieval result set" ruling. A violation
+   "must map to a chunk id in THIS retrieval result set" ruling. List-form
+   brackets ("[1,2]") are parsed number-by-number, so every member is checked
+   (a forged member trips the guard even next to valid ones). A violation
    retries ONCE with a corrective message appended (assistant's bad answer +
    user's correction); still violating -> GenerationResult.degraded=True with
    the answer RETURNED and flagged (user gets answer + warning, never a
@@ -55,7 +57,13 @@ GEN_OPTIONS: dict = {
     "options": {"temperature": 0.2, "num_predict": 512},
 }
 
-_CITATION_RE = re.compile(r"\[(\d+)\]")  # single-number bracket format [n]
+# Bracket citation groups: a group of digits possibly joined by list
+# separators — "[3]" but also "[1,2]" / "[1、2]" / "[1, 2，3]". The numbers
+# inside one group are split and validated INDIVIDUALLY downstream: "[1,2]"
+# reports both refs, while a forged member like "[2,99]" still trips the
+# citation guard (the old single-number pattern silently matched NEITHER).
+_CITATION_RE = re.compile(r"\[([\d,、，\s]+)\]")
+_CITE_SEP_RE = re.compile(r"[,、，\s]+")
 _NON_WORD_RE = re.compile(r"[\W_]+", re.UNICODE)  # whitespace + punctuation (ASCII & CJK)
 
 _CORRECTIVE_TEMPLATE = (
@@ -95,9 +103,17 @@ def is_insufficient(text: str) -> bool:
 
 def parse_citations(answer: str) -> list[int]:
     """All [n] refs in order of appearance (duplicates kept; the guard and
-    citations_for() handle dedup). [0] parses fine and is invalid downstream
-    (materials are numbered from 1)."""
-    return [int(m) for m in _CITATION_RE.findall(answer or "")]
+    citations_for() handle dedup). Bracket LIST forms are split on their
+    separators, so "[1,2]" yields [1, 2] and every number is validated
+    individually downstream — a forged member ("[2,99]") cannot hide inside a
+    valid-looking group. [0] parses fine and is invalid downstream (materials
+    are numbered from 1)."""
+    refs: list[int] = []
+    for group in _CITATION_RE.findall(answer or ""):
+        for token in _CITE_SEP_RE.split(group):
+            if token:
+                refs.append(int(token))
+    return refs
 
 
 def citations_for(refs: list[int], chunks: list) -> list[dict]:

@@ -125,6 +125,54 @@ def test_parse_citations_reads_bracket_numbers_in_order():
     assert parse_citations("引用了 [0] 和 [99]") == [0, 99]
 
 
+def test_parse_citations_splits_list_brackets_and_multi_digit_refs():
+    """Final-review pin: bracket LIST forms split into their numbers — but a
+    two-digit single ref stays one ref ([12] is material 12, not 1 and 2)."""
+    from services.rag_api.generation import parse_citations
+
+    assert parse_citations("结论见 [1,2]。") == [1, 2]
+    assert parse_citations("结论见 [1、2]，另见 [3, 4]。") == [1, 2, 3, 4]
+    assert parse_citations("全文见 [12]。") == [12]
+    assert parse_citations("空括号 [] 不是引用。") == []
+
+
+def test_comma_list_citation_with_valid_refs_cites_both():
+    """Final-review Important #3: "[1,2]" must report BOTH refs — the old
+    single-number pattern matched none, silently dropping legit citations."""
+    from services.rag_api.generation import generate_answer
+
+    chat = ScriptedChat(["要点如下 [1,2]：默认重试 5 次，退避间隔 200ms。"])
+    result = generate_answer(Q, _chunks(), chat)
+
+    assert len(chat.calls) == 1, "all refs valid -> no retry"
+    assert result.degraded is False
+    assert result.warning is None
+    assert result.citations == [
+        {"chunk_id": 11, "doc_id": 1},
+        {"chunk_id": 22, "doc_id": 2},
+    ]
+
+
+def test_comma_list_citation_with_forged_member_trips_guard():
+    """Final-review Important #3: "[2,99]" — the forged 99 hides inside a
+    group next to a valid ref. The guard must fire exactly as it does for a
+    bare [99]: retry ONCE, then degraded (valid refs kept, forged dropped)."""
+    from services.rag_api.generation import generate_answer
+
+    chat = ScriptedChat(["结论见 [2,99]。", "结合 [2,99] 可知：退避间隔 200ms。"])
+    result = generate_answer(Q, _chunks(), chat)
+
+    assert len(chat.calls) == 2, "forged member must trigger the one retry"
+    corrective = chat.calls[1][3]
+    assert corrective["role"] == "user"
+    assert "99" in corrective["content"], "corrective message must name the bad ref"
+    assert result.degraded is True
+    assert result.warning is not None and "99" in result.warning
+    assert result.citations == [{"chunk_id": 22, "doc_id": 2}], (
+        "the valid member of the group still maps to its chunk"
+    )
+
+
 def test_valid_citations_map_to_result_chunks_in_first_appearance_order():
     from services.rag_api.generation import generate_answer
 
