@@ -3,6 +3,18 @@
 Environment variable names are fixed by the plan and must not change:
 PG_DSN / MILVUS_URI / MINIO_ENDPOINT / REDIS_URL / OLLAMA_BASE / MODEL_SVC_BASE.
 Values default to the local `make up` stack (host-side endpoints).
+
+Task 6 additions (controller ruling 5 + evidence store):
+- MILVUS_TARGETS: comma-separated Milvus URIs written by the ingest writer;
+  empty/unset -> [MILVUS_URI] (local single instance). Production dual-active
+  = 2 URIs, zero code change.
+- MINIO_ACCESS_KEY / MINIO_SECRET_KEY / MINIO_SECURE: evidence-bucket
+  credentials (compose default minioadmin/minioadmin over plain HTTP).
+- OLLAMA_MODEL: chat model used for the document-level contextual prefix.
+Note for HOST-side callers (pytest / make ingest): MODEL_SVC_BASE and
+OLLAMA_BASE default to in-compose names; override them with the published
+ports, e.g. MODEL_SVC_BASE=http://127.0.0.1:8001 OLLAMA_BASE=http://127.0.0.1:11434
+(the Makefile `ingest` target and tests/test_ingest.py do this).
 """
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +33,21 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     OLLAMA_BASE: str = "http://host.docker.internal:11434"
     MODEL_SVC_BASE: str = "http://model-svc:8001"
+
+    MILVUS_TARGETS: str = ""  # comma-separated; empty -> [MILVUS_URI]
+    MINIO_ACCESS_KEY: str = "minioadmin"
+    MINIO_SECRET_KEY: str = "minioadmin"
+    MINIO_SECURE: bool = False
+    OLLAMA_MODEL: str = "qwen3:8b"
+
+
+def milvus_targets() -> list[str]:
+    """Parse MILVUS_TARGETS; fall back to the single settings.MILVUS_URI."""
+    raw = (settings.MILVUS_TARGETS or "").strip()
+    if not raw:
+        return [settings.MILVUS_URI]
+    targets = [uri.strip() for uri in raw.split(",") if uri.strip()]
+    return targets or [settings.MILVUS_URI]
 
 
 settings = Settings()

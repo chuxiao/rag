@@ -9,7 +9,17 @@ UV := $(shell command -v uv 2>/dev/null)
 # Fallback interpreter: prefer the project venv, then system python3.
 PY := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
-.PHONY: up down test ps logs
+# Ingest knobs (Task 6): BATCH files per batch; PATHS default = sample corpus.
+# MODEL_SVC_BASE / OLLAMA_BASE are overridden to the host-published ports —
+# the settings.py defaults target in-compose service names, which do not
+# resolve on the host (same discipline as tests/test_ingest.py).
+BATCH ?= 200
+PATHS ?= data/samples
+MODEL_SVC_HOST ?= http://127.0.0.1:8001
+OLLAMA_HOST ?= http://127.0.0.1:11434
+HF_ENDPOINT ?= https://hf-mirror.com
+
+.PHONY: up down test ingest samples ps logs
 
 up: ## Start the infra stack and wait for health checks
 	cd $(COMPOSE_DIR) && docker compose up -d --wait
@@ -23,6 +33,13 @@ ifeq ($(UV),)
 else
 	uv run pytest $(ARGS)
 endif
+
+ingest: ## Ingest docs into PG+Milvus+MinIO (make ingest BATCH=200 PATHS=data/samples)
+	MODEL_SVC_BASE=$(MODEL_SVC_HOST) OLLAMA_BASE=$(OLLAMA_HOST) HF_ENDPOINT=$(HF_ENDPOINT) \
+	$(PY) -m services.ingest.cli --batch $(BATCH) --paths $(PATHS)
+
+samples: ## (Re)generate the data/samples corpus deterministically
+	$(PY) scripts/gen_samples.py
 
 ps: ## Show stack container status
 	cd $(COMPOSE_DIR) && docker compose ps

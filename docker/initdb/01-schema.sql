@@ -14,11 +14,13 @@
 --     inside a transaction, never a row delete until the §3.9 purge job);
 --   * time-versioned rows: effective_at <= T < expired_at reads "state at T".
 
+-- documents.status: 0 = deleted, 1 = active, 2 = pending_reindex (Task 6:
+-- PG truth written but a Milvus target failed -> reconcile job re-syncs).
 CREATE TABLE IF NOT EXISTS documents (
     id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source_uri   TEXT     NOT NULL,
     content_hash TEXT     NOT NULL,
-    status       SMALLINT NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
+    status       SMALLINT NOT NULL DEFAULT 1 CHECK (status IN (0, 1, 2)),
     created_at   BIGINT   NOT NULL DEFAULT (extract(epoch FROM now())::bigint)
 );
 
@@ -62,3 +64,10 @@ CREATE INDEX IF NOT EXISTS idx_chunks_doc_status
 CREATE INDEX IF NOT EXISTS idx_chunks_version ON chunks (version_id);
 CREATE INDEX IF NOT EXISTS idx_document_versions_doc
     ON document_versions (doc_id, effective_at);
+
+-- Task 6 migration (idempotent): volumes created before Task 6 carry the old
+-- status CHECK (0, 1); pg.ensure_schema() re-applies this file, so the drop +
+-- re-add below widens documents.status to allow 2 = pending_reindex in place.
+ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_status_check;
+ALTER TABLE documents
+    ADD CONSTRAINT documents_status_check CHECK (status IN (0, 1, 2));
