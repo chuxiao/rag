@@ -48,7 +48,7 @@ from services.common import pg
 from services.common.chunking import DocMeta, chunk_document
 from services.common.milvus import COLLECTION, DENSE_DIM, ensure_collection
 from services.common.settings import milvus_targets, settings
-from services.ingest.contextualize import make_prefix
+from services.ingest.contextualize import make_prefix, pick_title
 from services.ingest.parse import UnknownFormatError, parse_file
 
 logger = logging.getLogger(__name__)
@@ -237,7 +237,7 @@ def ingest_file(
         return IngestResult(0, src, STATUS_EMPTY, 0, "", timings, [])
 
     _t = time.perf_counter()
-    title = next((b.text for b in blocks if b.type == "heading"), path.stem)
+    title = pick_title(blocks, path.stem)
     prefix = make_prefix("\n\n".join(b.text for b in blocks), doc_title=title)
     timings["prefix"] = time.perf_counter() - _t
     final_texts = [f"{prefix}\n{c.text}" if prefix else c.text for c in chunks]

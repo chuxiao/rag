@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Sequence
 
+from services.common.chunking import Block
 from services.common.ollama import OllamaClient
 
 logger = logging.getLogger(__name__)
@@ -32,11 +34,31 @@ _PROMPT = (
     "1. 不得推断、不得编造原文没有的任何信息；\n"
     "2. 只输出一段不超过 60 字的中文短语，该短语将拼接在每个检索块正文之前；\n"
     "3. 若原文与标题/章节信息不一致，或信息不足以确定背景，输出空字符串。\n\n"
-    "文档标题：{title}\n"
+    "候选标题（可能只是章节名或文件名，与原文不符时忽略）：{title}\n"
     "文档原文（节选）：\n{body}"
 )
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+def pick_title(blocks: Sequence[Block], fallback: str) -> str:
+    """Doc-title heuristic: the first heading is the title ONLY IF no heading
+    at the same or a shallower level appears after it — a title is unique at
+    its level, so a repeated level marks section headings, and a later
+    shallower heading proves the first heading was a section of a real title
+    further down. Otherwise return `fallback` (usually path.stem).
+
+    Accepted false negative: `# Title` followed by a same-level `# Appendix`
+    falls back — traded against the "## 背景" misjudgment (see
+    tests/test_contextualize.py for the pinned shapes).
+    """
+    headings = [(b.level or 1, b.text) for b in blocks if b.type == "heading"]
+    if not headings:
+        return fallback
+    level0, text0 = headings[0]
+    if all(level > level0 for level, _ in headings[1:]):
+        return text0
+    return fallback
 
 
 def make_prefix(doc_text: str, *, doc_title: str = "", timeout: float = PREFIX_TIMEOUT_S) -> str:
