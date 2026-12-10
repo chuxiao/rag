@@ -26,6 +26,16 @@ Plan B). Re-syncing pending_reindex documents the other direction (PG truth
 missing in Milvus) is also out of scope — Plan B's dual-track pipeline owns
 it; this job only removes / corrects rows Milvus should not still serve.
 
+Operational discipline (fix round 1): do NOT run ingest batches concurrently
+with reconcile (对账期间不得并发运行 ingest 批量导入). Idempotency is
+DIRECTIONAL: missed deletions are picked up by the next run, but over-deletion
+is permanent — the next diff cannot see rows already deleted, the writer's
+sha256 gate makes a re-ingest skip, and pending_reindex re-sync is Plan B.
+The pre-delete PG re-read (race guard below) narrows the racing-ingest window
+to the read→delete gap but cannot close it; the single-operator dev guarantee
+closes it, and Plan B's dual-track pipeline is the concurrent-correct
+solution.
+
 Per-target failures are captured in the report (an "error" entry) instead of
 aborting the remaining targets; `make reconcile` exits 1 when any target
 errored (ruling 4).
@@ -110,8 +120,15 @@ def reconcile(
     """Diff PG truth against every Milvus target: purge orphans (class 1),
     sync closed windows (class 2). Returns per-target counts.
 
-    PG truth is snapshotted once (active ids + closed windows); a write racing
-    the job is picked up by the next run — reconcile is idempotent.
+    PG truth is snapshotted once for the diff, and the class-1 candidate set
+    is RE-READ from PG immediately before the delete call (race guard, fix
+    round 1): only ids still absent from fresh PG truth get purged. Idempotency
+    is directional — missed deletions are picked up by the next run;
+    over-deletion is NOT self-healing (the next diff cannot see rows already
+    deleted, the writer's sha256 gate makes re-ingest skip, pending_reindex
+    re-sync is Plan B), which is exactly what the double-check guards. The
+    residual read→delete window is closed operationally: 对账期间不得并发
+    运行 ingest 批量导入 (module docstring).
     """
     now_ts = int(time.time()) if now_ts is None else int(now_ts)
     target_uris = list(targets) if targets is not None else milvus_targets()
@@ -138,7 +155,26 @@ def _reconcile_target(
     client = get_client(uri)
 
     # ---- class 1: milvus-only ids (orphans) -> delete + audit ----
-    orphans = sorted(_iter_ids(client, "id >= 0") - active_ids)
+    candidates = sorted(_iter_ids(client, "id >= 0") - active_ids)
+    if candidates:
+        # RACE GUARD (fix round 1): active_ids was snapshotted before the
+        # Milvus scan, so rows an ingest committed in between are not in it
+        # and would be purged — permanently, with no self-heal path (the
+        # next diff cannot see deleted rows, sha256 re-ingest skips,
+        # pending_reindex re-sync is Plan B). Re-read PG truth at the last
+        # possible moment: only ids STILL absent from fresh truth get
+        # purged. This is the narrowest window one read allows (read→delete
+        # gap, milliseconds); 对账期间不得并发运行 ingest 批量导入.
+        fresh_active = pg.active_chunk_ids()
+        orphans = [cid for cid in candidates if cid not in fresh_active]
+        rescued = len(candidates) - len(orphans)
+        if rescued:
+            logger.info(
+                "target %s: race guard rescued %d row(s) committed during the scan",
+                uri, rescued,
+            )
+    else:
+        orphans = []
     if orphans:
         client.delete(COLLECTION, ids=orphans)
         client.flush(COLLECTION)

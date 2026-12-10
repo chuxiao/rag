@@ -26,6 +26,12 @@ Test map (plan Step 1 + controller rulings):
       document.delete audit row on EVERY call for an existing doc, even when
       nothing flips; audit consistency across repeated calls was a deferred
       minor and is pinned here as recorded behavior).
+  (b2) race guard (fix round 1): a PG chunk committed AFTER reconcile's
+      snapshot but BEFORE the purge must NOT be deleted as an orphan —
+      over-deletion is not self-healing, so reconcile re-reads PG truth
+      immediately before the delete call (simulated honestly at the
+      sanctioned pg.active_chunk_ids seam: first read stale, later reads
+      fresh), while a genuine orphan in the same run is still purged.
 
 Both reconcile classes must use Milvus query iteration for id extraction,
 NOT get_collection_stats (row_count lags on growing segments — Task 6 fact).
@@ -446,6 +452,128 @@ def test_b_reconcile_purges_orphan_and_writes_audit(survivor, milvus_ready):
         _count(milvus_ready, f"doc_id == {survivor.doc_id} && {build_time_filter()}")
         == len(survivor.chunk_ids)
     )
+
+
+# --------------------------------------------------------------------------- #
+# (b2) race guard: fresh PG re-read before the purge (fix round 1)
+# --------------------------------------------------------------------------- #
+
+
+def test_b2_fresh_pg_doublecheck_rescues_racing_ingest_row(
+    survivor, milvus_ready, monkeypatch
+):
+    """A PG chunk committed AFTER reconcile's snapshot but BEFORE the purge
+    must not be purged as an orphan: the next run's diff cannot see rows
+    already deleted, the writer's sha256 gate makes re-ingest skip, and
+    pending_reindex re-sync is Plan B — over-deletion is permanent.
+
+    Simulated at the sanctioned seam (pg.active_chunk_ids): the FIRST read
+    (the snapshot) returns the real active set minus this chunk — the state
+    an in-flight ingest produces — and every later read (the pre-delete
+    double-check) returns the true set. A genuine orphan in the SAME run
+    must still be purged: the guard rescues, it does not over-guard."""
+    from services.admin.reconcile import reconcile
+    from services.common import pg
+    from services.common.pg import insert_document_with_chunks
+
+    # the "racing ingest" row: real PG chunk + its Milvus row, committed
+    # just before reconcile starts but invisible to the stale snapshot
+    run = _unique_run()
+    now = int(time.time())
+    text = f"竞态守卫探针 {run}：本 chunk 在快照之后提交。"
+    doc_id, version_id, chunk_ids = insert_document_with_chunks(
+        source_uri=f"probe://reconcile/racing-{run}",
+        content_hash=f"probe-sha256-{run}",
+        rows=[
+            {
+                "seq": 0,
+                "text": text,
+                "acl_labels": ["public"],
+                "acl_domain": "public",
+                "effective_at": now,
+                "expired_at": None,
+                "status": 1,
+            }
+        ],
+    )
+    chunk_id = chunk_ids[0]
+    _insert_raw_chunk_rows(
+        milvus_ready,
+        [
+            {
+                "id": chunk_id,
+                "text": text,
+                "dense": _dummy_dense(),
+                "doc_id": doc_id,
+                "version_id": version_id,
+                "acl_labels": ["public"],
+                "acl_domain": "public",
+                "effective_at": now,
+                "expired_at": None,
+                "status": 1,
+            }
+        ],
+    )
+    _poll(
+        lambda: _count(milvus_ready, f"id == {chunk_id}") == 1,
+        message="racing row never became visible",
+    )
+
+    # a genuine orphan in the same run: no PG row behind it, must be purged
+    orphan_id = int(time.time() * 1000) + 1
+    assert _count(milvus_ready, f"id == {orphan_id}") == 0, "orphan id collision"
+    _insert_raw_chunk_rows(
+        milvus_ready,
+        [
+            {
+                "id": orphan_id,
+                "text": f"真孤儿对照探针 {run}：本行没有对应的 PG chunk。",
+                "dense": _dummy_dense(),
+                "doc_id": orphan_id,
+                "version_id": 1,
+                "acl_labels": ["public"],
+                "acl_domain": "public",
+                "effective_at": now,
+                "expired_at": None,
+                "status": 1,
+            }
+        ],
+    )
+    _poll(
+        lambda: _count(milvus_ready, f"id == {orphan_id}") == 1,
+        message="control orphan never became visible",
+    )
+
+    real_active = pg.active_chunk_ids
+    reads = {"n": 0}
+
+    def stale_then_fresh():
+        reads["n"] += 1
+        base = real_active()
+        if reads["n"] == 1:  # the snapshot: predates the racing commit
+            return base - {chunk_id}
+        return base  # the pre-delete double-check: sees the commit
+
+    monkeypatch.setattr(pg, "active_chunk_ids", stale_then_fresh)
+
+    report = reconcile()
+
+    # rescued: the racing row survives and leaves no purge audit
+    assert _count(milvus_ready, f"id == {chunk_id}") == 1, (
+        "racing-ingest row was purged — the fresh PG double-check did not run"
+    )
+    assert _audits("purge_orphan", str(chunk_id)) == []
+
+    # over-guard check: the genuine orphan in the same run IS purged
+    _poll(
+        lambda: _count(milvus_ready, f"id == {orphan_id}") == 0,
+        message="genuine control orphan survived reconcile",
+    )
+    assert len(_audits("purge_orphan", str(orphan_id))) == 1
+    assert report.targets[milvus_targets()[0]]["purged_orphans"] == 1
+
+    # the guard actually re-read: exactly the stale-then-fresh sequence ran
+    assert reads["n"] >= 2, "reconcile must read PG truth more than once"
 
 
 # --------------------------------------------------------------------------- #
