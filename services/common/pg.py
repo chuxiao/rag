@@ -18,6 +18,7 @@ Milvus target failed -> the reconcile job re-syncs it); chunks.status:
 
 from __future__ import annotations
 
+import atexit
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -40,7 +41,14 @@ _pool: ConnectionPool | None = None
 
 
 def get_pool() -> ConnectionPool:
-    """Process-wide connection pool, created lazily on first use."""
+    """Process-wide connection pool, created lazily on first use.
+
+    The pool registers an atexit close: without it, interpreter shutdown
+    runs ConnectionPool.__del__ AFTER thread joins are disallowed, and every
+    short-lived CLI process (ingest/reconcile/delete) dies with a scary
+    "PythonFinalizationError: cannot join thread" traceback on top of its
+    honest exit code. close() is idempotent, so re-registration or earlier
+    explicit closes are safe."""
     global _pool
     if _pool is None:
         _pool = ConnectionPool(
@@ -50,6 +58,7 @@ def get_pool() -> ConnectionPool:
             kwargs={"connect_timeout": 5},
             open=True,
         )
+        atexit.register(_pool.close)
     return _pool
 
 

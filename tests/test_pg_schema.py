@@ -5,7 +5,10 @@ PG is the single source of truth; Milvus is rebuilt from these tables later).
 """
 
 import json
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -166,3 +169,26 @@ def test_future_effective_version_excluded_until_effective(pg_pool):
             (doc_id,),
         ).fetchall()
     assert windows == [(1, now, future), (2, future, None)]
+
+
+def test_pool_exits_clean_without_explicit_close(pg_ready):
+    """A process that uses the pool and exits WITHOUT closing it must not
+    spew psycopg_pool shutdown noise (Exception ignored / ConnectionPool.__del__
+    / PythonFinalizationError: cannot join thread at interpreter shutdown).
+
+    The noise makes every CLI exit look like a double failure (the honest
+    exit-1 of `make ingest` plus a scary traceback). The pool must register
+    its own atexit close so worker threads join BEFORE interpreter
+    finalization blocks thread joins.
+    """
+    script = "from services.common import pg; pg.ensure_schema()"
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, f"subprocess failed:\n{proc.stderr}"
+    assert "Exception ignored" not in proc.stderr, proc.stderr
+    assert "PythonFinalizationError" not in proc.stderr, proc.stderr
