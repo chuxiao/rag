@@ -457,3 +457,41 @@ def test_h_version_switch_keeps_both_versions_evidence(pg_ready, tmp_path):
         "v1 and v2 must occupy distinct object keys"
     )
 
+
+def test_i_cli_exit_code_is_one_on_any_failure(monkeypatch, tmp_path):
+    """Final-review Important #5: the CLI's exit code must be honest — ANY
+    batch failure (including the by-design malformed.bin format rejection)
+    exits 1, while the batch itself still completes and prints the summary."""
+    import services.ingest.cli as cli
+    from services.ingest.writer import IngestResult
+
+    monkeypatch.setattr(cli.pg, "ensure_schema", lambda: None)
+    monkeypatch.setattr(cli, "ensure_milvus_targets", lambda: [])
+
+    def fake_batch(batch, **kwargs):
+        docs, failures = [], []
+        for path in batch:
+            if path.suffix == ".bin":  # malformed.bin-style rejection
+                failures.append((str(path), "rejected: unknown extension"))
+            else:
+                docs.append(IngestResult(1, str(path), "created", 1, "", {}, []))
+        return {
+            "docs": docs,
+            "counts": {"created": len(docs)},
+            "failures": failures,
+            "timings": {},
+            "chunks_written": len(docs),
+        }
+
+    monkeypatch.setattr(cli, "ingest_batch", fake_batch)
+
+    good = tmp_path / "good.txt"
+    good.write_text("ok", encoding="utf-8")
+    bad = tmp_path / "malformed.bin"
+    bad.write_bytes(b"\x00\x01")
+
+    assert cli.main(["--paths", str(good)]) == 0, "clean batch exits 0"
+    assert cli.main(["--paths", str(bad), str(good)]) == 1, (
+        "partial failure (rejected alongside ingested) must exit 1"
+    )
+    assert cli.main(["--paths", str(bad)]) == 1, "all-failed batch still exits 1"

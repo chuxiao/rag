@@ -35,6 +35,9 @@ else
 endif
 
 ingest: ## Ingest docs into PG+Milvus+MinIO (make ingest BATCH=200 PATHS=data/samples)
+# Exit code is honest: the sample corpus contains malformed.bin, which the
+# format router rejects by design -> the CLI exits 1 and make reports the
+# error AFTER the batch completed and printed its summary.
 	MODEL_SVC_BASE=$(MODEL_SVC_HOST) OLLAMA_BASE=$(OLLAMA_HOST) HF_ENDPOINT=$(HF_ENDPOINT) \
 	$(PY) -m services.ingest.cli --batch $(BATCH) --paths $(PATHS)
 

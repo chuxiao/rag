@@ -3,7 +3,9 @@
 Scales to 100k+ real documents: files are processed in batches of BATCH
 (default 200), every file is content-hash idempotent (re-runs skip what was
 already ingested), per-file failures (including format rejections) never
-crash the batch, and per-stage timing totals are printed at the end.
+crash the batch, and per-stage timing totals are printed at the end. The
+exit code is honest: 0 only when every file landed (or was skipped), 1 when
+ANY failure occurred — the batch still completes and prints the summary.
 
 Startup order: PG schema (idempotent) -> chunks_v1 on EVERY MILVUS_TARGET
 (ruling 5) -> batch loop. Host-side callers must override MODEL_SVC_BASE and
@@ -99,7 +101,11 @@ def main(argv: list[str] | None = None) -> int:
         if stage in timings:
             print(f"  {stage:<7}: {timings[stage]:.2f}")
     print(f"  total   : {sum(timings.values()):.2f}")
-    return 1 if totals["failures"] and not counts else 0
+    # Honest exit code (final-review Important #5): ANY failure — including
+    # the expected malformed.bin-style format rejection in the sample corpus —
+    # exits 1. The batch itself always completes and prints this summary; the
+    # exit code only reports that something in the batch did not land.
+    return 1 if totals["failures"] else 0
 
 
 if __name__ == "__main__":
