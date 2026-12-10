@@ -188,8 +188,15 @@ def retrieve(
     Empty user_groups returns an empty result WITHOUT touching embed or Milvus
     (fail-closed, ruling 2). rerank_candidates <= 0 skips the rerank stage and
     returns the fused RRF order (not flagged degraded — rerank was not asked
-    for). top_k is applied after rerank; if top_k > rerank_candidates the
-    result truncates at rerank_candidates (never rerank more than asked).
+    for).
+
+    top_k is applied after rerank. rerank_candidates is a HARD budget: the
+    rerank call receives at most that many candidates, and a successful rerank
+    returns at most min(top_k, rerank_candidates) entries — candidates beyond
+    the budget are dropped, never padded with raw RRF scores (that would mix
+    two score scales in one ranked list). The degraded fallback and the
+    rerank-skip path are NOT budget-capped: they cost no rerank work and honor
+    top_k fully.
     """
     timings: dict[str, float] = {}
     groups = [g for g in user_groups if g]
@@ -215,7 +222,7 @@ def retrieve(
         chunks = [_to_chunk(hit, hit["distance"]) for hit in fused[:top_k]]
         return RetrievalResult(chunks, False, timings)
 
-    texts = [hit["entity"]["text"] for hit in fused]
+    texts = [hit["entity"]["text"] for hit in fused[:rerank_candidates]]
     _t = time.perf_counter()
     try:
         ranked = _rerank(query, texts, timeout=settings.RERANK_TIMEOUT_S)

@@ -296,6 +296,48 @@ def test_e_rerank_timeout_degrades_to_rrf_order_and_counts(corpus, monkeypatch):
     )
 
 
+def test_f_rerank_budget_caps_input_and_result(corpus, monkeypatch):
+    """rerank_candidates is a hard budget: the rerank call receives AT MOST
+    that many texts even when top_k asks for more, and a successful rerank
+    returns at most min(top_k, rerank_candidates) entries. Candidates beyond
+    the budget are dropped — never padded with raw RRF scores (that would mix
+    two score scales in one ranked list). Degraded/skip paths are not
+    budget-capped: they cost no rerank work and honor top_k fully."""
+    import services.rag_api.retrieval as retrieval
+
+    seen: dict[str, list] = {"texts": [], "fused": []}
+    real_hybrid = retrieval._hybrid_search
+
+    def spy_rerank(query, texts, *, timeout):
+        seen["texts"] = list(texts)
+        # Best-first (score-descending, per the _rerank contract) ranking that
+        # REVERSES the fused order: last fused index first with the highest
+        # score, so the rerank order is distinguishable from the fused order
+        # it came in as.
+        n = len(texts)
+        return [(i, 0.5 + i * 0.1) for i in range(n - 1, -1, -1)]
+
+    def spy_hybrid(client, query, vec, expr, *, limit):
+        fused = real_hybrid(client, query, vec, expr, limit=limit)
+        seen["fused"] = list(fused)
+        return fused
+
+    monkeypatch.setattr(retrieval, "_hybrid_search", spy_hybrid)
+    monkeypatch.setattr(retrieval, "_rerank", spy_rerank)
+
+    result = retrieval.retrieve(Q_KEY, ["public"], top_k=10, rerank_candidates=5)
+
+    assert result.degraded is False
+    assert len(seen["fused"]) > 5, "fixture corpus must offer more than 5 candidates"
+    assert len(seen["texts"]) == 5, "rerank must receive exactly the budgeted 5 texts"
+    assert len(result.chunks) == 5, "result truncates at the rerank budget, not top_k"
+
+    # The result IS the rerank output over the budgeted subset: fused order
+    # reversed, carrying the spy's scores (no raw-RRF padding entries).
+    assert [c.id for c in result.chunks] == [h["id"] for h in seen["fused"][:5][::-1]]
+    assert [c.score for c in result.chunks] == pytest.approx([0.9, 0.8, 0.7, 0.6, 0.5])
+
+
 # --------------------------------------------------------------------------- #
 # services/common/ollama.py (Task 7 deliverable; generation wires it in Task 8)
 # --------------------------------------------------------------------------- #
