@@ -10,11 +10,15 @@ report (parse / chunk / prefix / embed / pg / minio / milvus):
    so dedupe is enforced here in the application layer.
 2. FORMAT ROUTER (parse.py, fail-closed): unknown extension -> reject BEFORE
    anything is written anywhere.
-3. CHUNK + CONTEXTUAL PREFIX (ruling 6): one Ollama call per document; the
-   prefix is prepended to every chunk for BOTH the embedding input and the
-   stored text — PG text, Milvus text and the embedding input all carry the
-   SAME final text (single source of truth). The raw prefix-less chunk text
-   is NOT kept (YAGNI per ruling 9).
+3. CHUNK + CONTEXTUAL PREFIX (ruling 6): tier ① one Ollama call per document;
+   tier ② (design §3.3) per-chunk calls ONLY for heuristically flagged chunks
+   (short / anaphora / cross-reference, ~10%) — tier ② stacks after tier ①
+   (compose_final_text). The final text feeds BOTH the embedding input and
+   the stored text — PG text, Milvus text and the embedding input all carry
+   the SAME final text (single source of truth). The raw prefix-less chunk
+   text is NOT kept (YAGNI per ruling 9). Already-ingested documents hit the
+   content-hash gate and never gain tier-② prefixes — prefix changes are a
+   re-index concern (R8 family), not a migration.
 4. PG TRUTH FIRST, atomically (ruling 3): documents + v1 + all chunks in one
    transaction (insert_document_with_chunks). A version switch (same
    source_uri re-ingested with changed content) gets
@@ -48,7 +52,12 @@ from services.common import pg
 from services.common.chunking import DocMeta, chunk_document
 from services.common.milvus import COLLECTION, DENSE_DIM, ensure_collection
 from services.common.settings import milvus_targets, settings
-from services.ingest.contextualize import make_prefix, pick_title
+from services.ingest.contextualize import (
+    compose_final_text,
+    make_chunk_prefixes,
+    make_prefix,
+    pick_title,
+)
 from services.ingest.parse import UnknownFormatError, parse_file
 
 logger = logging.getLogger(__name__)
@@ -93,6 +102,7 @@ class IngestResult:
     prefix: str
     timings: dict[str, float] = field(default_factory=dict)
     targets_failed: list[str] = field(default_factory=list)
+    n_chunk_prefixed: int = 0  # tier-② chunks that got their own prefix
 
 
 # --------------------------------------------------------------------------- #
@@ -238,9 +248,15 @@ def ingest_file(
 
     _t = time.perf_counter()
     title = pick_title(blocks, path.stem)
-    prefix = make_prefix("\n\n".join(b.text for b in blocks), doc_title=title)
+    doc_body = "\n\n".join(b.text for b in blocks)
+    prefix = make_prefix(doc_body, doc_title=title)
     timings["prefix"] = time.perf_counter() - _t
-    final_texts = [f"{prefix}\n{c.text}" if prefix else c.text for c in chunks]
+
+    _t = time.perf_counter()
+    chunk_prefixes = make_chunk_prefixes(chunks, doc_title=title, doc_excerpt=doc_body)
+    timings["chunk_prefix"] = time.perf_counter() - _t
+    final_texts = [compose_final_text(prefix, cp, c.text) for c, cp in zip(chunks, chunk_prefixes)]
+    n_prefixed = sum(1 for cp in chunk_prefixes if cp)
 
     _t = time.perf_counter()
     vectors = embed_texts(final_texts)
@@ -327,10 +343,12 @@ def ingest_file(
         status = STATUS_PENDING_REINDEX
 
     logger.info(
-        "ingested %s -> doc %s status=%s chunks=%d prefix_chars=%d",
-        path.name, doc_id, status, len(chunks), len(prefix),
+        "ingested %s -> doc %s status=%s chunks=%d prefix_chars=%d chunk_prefixed=%d",
+        path.name, doc_id, status, len(chunks), len(prefix), n_prefixed,
     )
-    return IngestResult(doc_id, src, status, len(chunks), prefix, timings, targets_failed)
+    return IngestResult(
+        doc_id, src, status, len(chunks), prefix, timings, targets_failed, n_prefixed
+    )
 
 
 def ingest_batch(
@@ -366,4 +384,5 @@ def ingest_batch(
         "failures": failures,
         "timings": timings,
         "chunks_written": sum(r.n_chunks for r in results),
+        "chunks_prefixed": sum(r.n_chunk_prefixed for r in results),
     }

@@ -70,13 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     files = collect_files([Path(p) for p in args.paths])
     logger.info("collected %d files in %d batch(es) of <=%d", len(files), -(-len(files) // args.batch), args.batch)
 
-    totals = {"counts": {}, "failures": [], "timings": {}, "chunks_written": 0}
+    totals = {"counts": {}, "failures": [], "timings": {}, "chunks_written": 0, "chunks_prefixed": 0}
     for start in range(0, len(files), args.batch):
         batch = files[start : start + args.batch]
         summary = ingest_batch(
             batch, acl_domain=args.acl_domain, approved_by=args.approved_by
         )
         totals["chunks_written"] += summary["chunks_written"]
+        totals["chunks_prefixed"] += summary["chunks_prefixed"]
         totals["failures"].extend(summary["failures"])
         for status, count in summary["counts"].items():
             totals["counts"][status] = totals["counts"].get(status, 0) + count
@@ -88,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     print("\n=== ingest summary ===")
     print(f"files          : {len(files)}")
     print(f"chunks written : {totals['chunks_written']}")
+    print(f"chunks prefixed : {totals['chunks_prefixed']} (tier-2, ~10% design target)")
     for status in ("created", "updated", "skipped", "pending_reindex", "empty"):
         if counts.get(status):
             print(f"{status:<15}: {counts[status]}")
@@ -95,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"failures       : {len(totals['failures'])}")
         for name, error in totals["failures"]:
             print(f"  - {name}: {error}")
-    stage_order = ["parse", "chunk", "prefix", "embed", "pg", "minio", "milvus"]
+    stage_order = ["parse", "chunk", "prefix", "chunk_prefix", "embed", "pg", "minio", "milvus"]
     print("per-stage totals (s):")
     for stage in stage_order:
         if stage in timings:

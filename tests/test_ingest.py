@@ -325,6 +325,7 @@ def test_d_ollama_unreachable_prefix_empty_but_ingest_succeeds(pg_ready, monkeyp
     result = ingest_file(path)
     assert result.doc_id > 0, "degraded Ollama must not block ingest"
     assert result.prefix == "", "unreachable Ollama must degrade to an empty prefix"
+    assert result.n_chunk_prefixed == 0, "dead Ollama must yield zero chunk prefixes"
     rows = active_chunks_by_doc(result.doc_id, int(time.time()))
     assert rows, "degraded run produced no chunks"
 
@@ -484,6 +485,7 @@ def test_i_cli_exit_code_is_one_on_any_failure(monkeypatch, tmp_path):
             "failures": failures,
             "timings": {},
             "chunks_written": len(docs),
+            "chunks_prefixed": 0,  # ingest_batch contract gained tier-2 stats
         }
 
     monkeypatch.setattr(cli, "ingest_batch", fake_batch)
