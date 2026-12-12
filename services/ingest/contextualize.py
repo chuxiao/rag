@@ -100,7 +100,7 @@ def make_prefix(doc_text: str, *, doc_title: str = "", timeout: float = PREFIX_T
     except Exception as exc:  # transport / HTTP / shape errors -> degrade
         logger.warning("contextualize degraded (Ollama %s): %s", client.base_url, exc)
         return ""
-    return _clean(content)
+    return _clean(content or "")  # proxy backends may answer content=null
 
 
 def _clean(content: str) -> str:
@@ -180,7 +180,7 @@ def make_chunk_prefixes(
             logger.warning("chunk contextualize degraded (Ollama %s): %s", client.base_url, exc)
             prefixes.append("")
             continue
-        prefixes.append(_clean(content))
+        prefixes.append(_clean(content or ""))  # proxy backends may answer null
 
     filled = sum(1 for prefix in prefixes if prefix)
     logger.info("chunk prefixes: %d/%d chunks flagged, %d filled", flagged, len(chunks), filled)

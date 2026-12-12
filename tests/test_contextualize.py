@@ -161,3 +161,27 @@ def test_chunk_prefix_clean_and_capped(monkeypatch):
     _install_fake(monkeypatch, reply=reply)
     prefixes = make_chunk_prefixes([_chunk("短表", kind="table")], doc_title="员工手册", doc_excerpt="d")
     assert "<think>" not in prefixes[0] and len(prefixes[0]) <= 100
+
+
+def test_chunk_prefix_unterminated_think_degrades(monkeypatch):
+    # Regression pin for the _clean guard: an unterminated think block must
+    # yield "" (nothing usable), never leak reasoning text into the index.
+    _install_fake(monkeypatch, reply="<think>没有闭合的推理")
+    prefixes = make_chunk_prefixes([_chunk("短表", kind="table")], doc_title="t", doc_excerpt="d")
+    assert prefixes == [""]
+
+
+def test_chunk_prefix_null_content_degrades(monkeypatch):
+    # Proxy/non-Ollama backends may answer content=null — must degrade, not
+    # raise (R2 never-raises contract).
+    _install_fake(monkeypatch, reply=None)
+    prefixes = make_chunk_prefixes([_chunk("短表", kind="table")], doc_title="t", doc_excerpt="d")
+    assert prefixes == [""]
+
+
+def test_doc_prefix_null_content_degrades(monkeypatch):
+    # Same never-raises hole in tier ① make_prefix, fixed alongside tier ②.
+    from services.ingest.contextualize import make_prefix
+
+    _install_fake(monkeypatch, reply=None)
+    assert make_prefix("正文", doc_title="t") == ""
