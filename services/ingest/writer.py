@@ -54,6 +54,7 @@ from services.common.milvus import COLLECTION, DENSE_DIM, ensure_collection
 from services.common.settings import milvus_targets, settings
 from services.ingest.contextualize import (
     compose_final_text,
+    flag_risky,
     make_chunk_prefixes,
     make_prefix,
     pick_title,
@@ -103,6 +104,7 @@ class IngestResult:
     timings: dict[str, float] = field(default_factory=dict)
     targets_failed: list[str] = field(default_factory=list)
     n_chunk_prefixed: int = 0  # tier-② chunks that got their own prefix
+    n_chunk_flagged: int = 0  # tier-② candidates the heuristics selected
 
 
 # --------------------------------------------------------------------------- #
@@ -253,6 +255,7 @@ def ingest_file(
     timings["prefix"] = time.perf_counter() - _t
 
     _t = time.perf_counter()
+    n_flagged = sum(1 for c in chunks if flag_risky(c))
     chunk_prefixes = make_chunk_prefixes(chunks, doc_title=title, doc_excerpt=doc_body)
     timings["chunk_prefix"] = time.perf_counter() - _t
     final_texts = [compose_final_text(prefix, cp, c.text) for c, cp in zip(chunks, chunk_prefixes)]
@@ -343,11 +346,11 @@ def ingest_file(
         status = STATUS_PENDING_REINDEX
 
     logger.info(
-        "ingested %s -> doc %s status=%s chunks=%d prefix_chars=%d chunk_prefixed=%d",
-        path.name, doc_id, status, len(chunks), len(prefix), n_prefixed,
+        "ingested %s -> doc %s status=%s chunks=%d prefix_chars=%d chunk_flagged=%d chunk_prefixed=%d",
+        path.name, doc_id, status, len(chunks), len(prefix), n_flagged, n_prefixed,
     )
     return IngestResult(
-        doc_id, src, status, len(chunks), prefix, timings, targets_failed, n_prefixed
+        doc_id, src, status, len(chunks), prefix, timings, targets_failed, n_prefixed, n_flagged
     )
 
 
@@ -385,4 +388,5 @@ def ingest_batch(
         "timings": timings,
         "chunks_written": sum(r.n_chunks for r in results),
         "chunks_prefixed": sum(r.n_chunk_prefixed for r in results),
+        "chunks_flagged": sum(r.n_chunk_flagged for r in results),
     }

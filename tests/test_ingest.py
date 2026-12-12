@@ -326,6 +326,9 @@ def test_d_ollama_unreachable_prefix_empty_but_ingest_succeeds(pg_ready, monkeyp
     assert result.doc_id > 0, "degraded Ollama must not block ingest"
     assert result.prefix == "", "unreachable Ollama must degrade to an empty prefix"
     assert result.n_chunk_prefixed == 0, "dead Ollama must yield zero chunk prefixes"
+    # flagged 与 filled 是两个计数：死 Ollama 下 flagged 照常统计、filled 必为 0
+    assert result.n_chunk_flagged >= 1, "heuristics must still count flagged chunks"
+    assert result.n_chunk_flagged >= result.n_chunk_prefixed, "filled <= flagged always"
     rows = active_chunks_by_doc(result.doc_id, int(time.time()))
     assert rows, "degraded run produced no chunks"
 
@@ -462,7 +465,7 @@ def test_h_version_switch_keeps_both_versions_evidence(pg_ready, tmp_path):
     )
 
 
-def test_i_cli_exit_code_is_one_on_any_failure(monkeypatch, tmp_path):
+def test_i_cli_exit_code_is_one_on_any_failure(monkeypatch, tmp_path, capsys):
     """Final-review Important #5: the CLI's exit code must be honest — ANY
     batch failure (including the by-design malformed.bin format rejection)
     exits 1, while the batch itself still completes and prints the summary."""
@@ -486,6 +489,7 @@ def test_i_cli_exit_code_is_one_on_any_failure(monkeypatch, tmp_path):
             "timings": {},
             "chunks_written": len(docs),
             "chunks_prefixed": 0,  # ingest_batch contract gained tier-2 stats
+            "chunks_flagged": 0,
         }
 
     monkeypatch.setattr(cli, "ingest_batch", fake_batch)
@@ -496,6 +500,11 @@ def test_i_cli_exit_code_is_one_on_any_failure(monkeypatch, tmp_path):
     bad.write_bytes(b"\x00\x01")
 
     assert cli.main(["--paths", str(good)]) == 0, "clean batch exits 0"
+    summary = capsys.readouterr().out
+    assert "chunks written  :" in summary, "summary must list chunks written"
+    assert "chunks prefixed : 0 flagged / 0 filled" in summary, (
+        "summary must report tier-2 flagged and filled counts"
+    )
     assert cli.main(["--paths", str(bad), str(good)]) == 1, (
         "partial failure (rejected alongside ingested) must exit 1"
     )

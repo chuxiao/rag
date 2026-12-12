@@ -70,7 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     files = collect_files([Path(p) for p in args.paths])
     logger.info("collected %d files in %d batch(es) of <=%d", len(files), -(-len(files) // args.batch), args.batch)
 
-    totals = {"counts": {}, "failures": [], "timings": {}, "chunks_written": 0, "chunks_prefixed": 0}
+    totals = {
+        "counts": {},
+        "failures": [],
+        "timings": {},
+        "chunks_written": 0,
+        "chunks_prefixed": 0,
+        "chunks_flagged": 0,
+    }
     for start in range(0, len(files), args.batch):
         batch = files[start : start + args.batch]
         summary = ingest_batch(
@@ -78,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         totals["chunks_written"] += summary["chunks_written"]
         totals["chunks_prefixed"] += summary["chunks_prefixed"]
+        totals["chunks_flagged"] += summary["chunks_flagged"]
         totals["failures"].extend(summary["failures"])
         for status, count in summary["counts"].items():
             totals["counts"][status] = totals["counts"].get(status, 0) + count
@@ -88,8 +96,11 @@ def main(argv: list[str] | None = None) -> int:
     timings = totals["timings"]
     print("\n=== ingest summary ===")
     print(f"files          : {len(files)}")
-    print(f"chunks written : {totals['chunks_written']}")
-    print(f"chunks prefixed : {totals['chunks_prefixed']} (tier-2, ~10% design target)")
+    print(f"chunks written  : {totals['chunks_written']}")
+    print(
+        f"chunks prefixed : {totals['chunks_flagged']} flagged / "
+        f"{totals['chunks_prefixed']} filled (tier-2, ~10% design target)"
+    )
     for status in ("created", "updated", "skipped", "pending_reindex", "empty"):
         if counts.get(status):
             print(f"{status:<15}: {counts[status]}")
@@ -101,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     print("per-stage totals (s):")
     for stage in stage_order:
         if stage in timings:
-            print(f"  {stage:<7}: {timings[stage]:.2f}")
+            print(f"  {stage:<12}: {timings[stage]:.2f}")
     print(f"  total   : {sum(timings.values()):.2f}")
     # Honest exit code (final-review Important #5): ANY failure — including
     # the expected malformed.bin-style format rejection in the sample corpus —
