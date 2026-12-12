@@ -90,8 +90,10 @@ admin（delete/reconcile）：`admin.delete_document` / `admin.reconcile`（attr
 | 指标 | 用途 / 告警 |
 |---|---|
 | `ingest_docs_total`（result=created/skipped/failed/pending_reindex） | 吞吐与失败率；pending_reindex > 0 持续 → 索引滞后告警 |
-| `ingest_stage_duration_seconds`（parse/chunk/prefix/embed/pg/milvus 分阶段） | 积压归因 |
+| `ingest_stage_duration_seconds`（parse/chunk/prefix/chunk_prefix/embed/pg/minio/milvus 分阶段） | 积压归因 |
 | `ingest_low_confidence_chunks_total` | 占比突增 → 解析质量退化（R1） |
+| `ingest_evidence_failures_total` | **> 0 持续 → 对象存储/时钟漂移排查**——evidence 上传失败被 R2 静默降级（仅 WARNING，evidence_refs 留空），不可观测即永久丢证据（2026-12-12 MinIO RequestTimeTooSkewed 实测） |
+| `ingest_chunk_prefix_flagged_total` / `ingest_chunk_prefix_filled_total` | tier-② flagged/filled 比（设计 ~10%）；偏离即调启发式词表（§3.3 设计） |
 | `ingest_queue_depth`（若引入队列） | **积压深度 > 阈值 → 新鲜度 SLA 告警（R9）** |
 
 ### 3.3 对账与新鲜度（admin）
@@ -105,13 +107,15 @@ admin（delete/reconcile）：`admin.delete_document` / `admin.reconcile`（attr
 
 Milvus 查询延迟与 CPU、PG 连接池占用、embed-svc / rerank-svc 容器内存、GPU 利用率（生产）：先用 compose 内 node-exporter/cAdvisor 级别的默认项，业务指标优先。
 
+**部署 checklist——容器时钟同步（NTP）**：宿主与 Docker VM（及 VM 内 MinIO/Milvus）时钟偏差超 S3 签名容差时，evidence 上传会以 `RequestTimeTooSkewed` 被拒并走 R2 静默降级（2026-12-12 本机实测：macOS 宿主时钟阶跃 + Docker VM 未同步）。生产机器必须：宿主开 NTP、Docker Desktop/VM 开时间同步、告警对接 §5-A6。
+
 ## 4. 日志（Logs）
 
 - **structlog JSON**：现有 logging 替换为结构化输出，键：`ts/level/logger/trace_id/span_id/event` + 业务字段；敏感字段（question/answer/chunk text）在 dev 记全、生产走 `LOG_RECORD_CONTENT=false` 同一开关
 - 采集：dev 阶段 `make logs`（docker compose logs）够用；生产 Loki + Promtail（Grafana 系，与 Prometheus 同栈）
 - 关键事件必须双写（日志 + 指标）：重排降级、fail-closed、引用守卫违规、pending_reindex 标记、对账救回（rescued）
 
-## 5. 告警（Alertmanager，先做 5 条）
+## 5. 告警（Alertmanager，先做 6 条）
 
 | # | 条件 | 级别 | 动作 |
 |---|---|---|---|
@@ -120,6 +124,7 @@ Milvus 查询延迟与 CPU、PG 连接池占用、embed-svc / rerank-svc 容器�
 | A3 | fail_closed 次数 > 基线 3σ | P1 | 权限映射/IAM 同步排查（R5） |
 | A4 | rerank 降级率 > 50% 持续 15min | P2 | GPU 服务/负载排查（R10） |
 | A5 | ingest pending_reindex > 0 持续 30min 或解析队列积压 > 阈值 | P2 | 新鲜度 SLA（R9） |
+| A6 | `ingest_evidence_failures_total` 增速 > 0 持续 15min | P2 | 对象存储/容器时钟漂移排查（RequestTimeTooSkewed 族）——evidence 是审计与对账的证据链，静默丢失不可接受 |
 
 通知渠道：私有化环境对接企业 IM webhook（飞书/钉钉/企业微信机器人），A1 另发邮件。
 
@@ -127,7 +132,7 @@ Milvus 查询延迟与 CPU、PG 连接池占用、embed-svc / rerank-svc 容器�
 
 | 阶段 | 工作量 | 交付 |
 |---|---|---|
-| **P1 日志与指标（半天）** | structlog 接入三服务；`/metrics` 端点 + §3 计数器（降级率/fail-closed/守卫违规/ingest 分阶段计数——现有模块级计数器升级为正式指标） | JSON 日志 + 可 curl 的指标端点 |
+| **P1 日志与指标（半天）** | structlog 接入三服务；`/metrics` 端点 + §3 计数器（降级率/fail-closed/守卫违规/ingest 分阶段计数/evidence 失败计数/chunk 前缀 flagged-filled——现有模块级计数器升级为正式指标） | JSON 日志 + 可 curl 的指标端点 |
 | **P2 追踪（1 天）** | compose 加 phoenix 单容器；OTel SDK（opentelemetry-sdk + instrumentation-fastapi/httpx）按 §2 埋 span；trace_id 进响应头与日志 | 一条 /query 的完整调用树可视 |
 | **P3 看板与告警（半天）** | Prometheus + Grafana 容器；4 张看板（查询/灌库/对账/基础设施）；Alertmanager 5 条规则 | 告警可达 IM |
 | **P4 生产化（随生产部署）** | Loki 日志集中；内容采集开关默认关；Langfuse 评估回流（Plan C 联动）；权限域维度打标 | 生产形态 |
